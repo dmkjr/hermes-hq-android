@@ -32,3 +32,25 @@ upstream: protocol and behavior changes land there first, and this repo follows 
 Where a spec table and upstream's own unit tests disagree, the tests win: they are run on every upstream build.
 (Example: the `ivy` and `otto` rows of the head-vector table in spec 02 §10.3 are stale; `HeadTest` uses
 `Tests/HeadModelTests.swift`.)
+
+## Partial HQ 2 review, 2026-12-26
+
+The sync anchor above remains unchanged. This review covers selected behavior through
+`5543d436b51a338e34e29acef315b5abca7bef3e` (iPhone and iPad 1763). The comparison used
+`scripts/upstream-diff.sh ../apple` and the upstream log, including HQ 2 changes outside the script's path filter.
+The 178 commits include release notes, platform packaging and changes to the separate upstream Android client.
+
+| Area | Android outcome |
+| --- | --- |
+| Project membership | Ported the vectors from [#1500](https://github.com/mrcharlesiv/hermes-hq-app/pull/1500), exported as #1489 at `c6061ed0f3e52c101a5810efe1c89b50dc2bcb11`. Explicit assignment wins, then tree membership, then legacy path inference. Unknown explicit IDs keep their profile key. Membership moves patch `project_membership`. New chats send `project_id`. Path-only trees keep folder keys and workspace moves. |
+| Working and reads | The same export supplies the Activity and ReadSync vectors. The list excludes queued admissions and terminal helper tasks. Prompt admission, busy retries and submission IDs remain separate. Successful empty polls clear work, failed reads preserve the previous result, and stale replies are filtered before caching. An explicit unread dot can coexist with the Working ring. |
+| Commands | Ported composer queue handling from `24af95d2` and queue controls from `755b45cf`. Authority compression follows `27d8259b` with an owner, revision, generation and replay receipt. Plain gateways retain `session.compress`. |
+| Hermes 1.1.1 | Upstream `70a708b9` updates the generated contract and documentation. The login ID moved to a header. Android SignIn uses cookies and verifies `/api/auth/me`. Nullable helper start times are accepted by ActivityModels. No changes to authentication or browser access. No real 1.1.1 gateway was used. |
+| Existing behavior | GatewayIsolationTest exercises colliding chat IDs and separate sign-ins. ChatActivityLifecycleTest covers delayed history and warm and cold recovery. SharedQuestionsTest and ApprovalQueueTest cover questions, pending approvals and dismissal by another client. Transcript already marks unconfirmed delivery and ActionHost copies plain text. |
+| Platform scope | Apple lock-screen playback, iPad pane layouts, Mac sidebar and desktop packaging have different platform integrations. This pass does not change them. |
+
+### Remaining verification and differences
+
+- Exercise membership writes and new chats on a membership-capable gateway. The public Sessions fixture models the legacy folder API. An explicit assignment that is refused fails visibly instead of silently creating an unassigned chat.
+- Check real two-device notification timing and a live authority compression/reconnect. Automated coverage uses scripted responses, synthetic events and loopback fixtures.
+- The newer Inbox, list continuation in the composer, richer transcript export, chat lookup commands, suppression of quiet scheduled bot reports and complete HQ 2 task, voice and tile parity remain outside the validated set. The phone still lists several chat navigation commands as unsupported.

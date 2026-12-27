@@ -48,18 +48,18 @@ data class SessionUnreadState(
      * Unread when the server says so (not overridden), an explicit marker exists, or the stored count passed the seen
      * watermark. The selected chat skips the local half (markers and watermark); the server's flag still counts.
      * [unread-working] `running`: a turn (or its background work) still at work has stored steps, not a reply to read,
-     * so neither the count nor the server's flag makes the chat unread until it ends. A marker set by hand shows anyway.
-     * [read-sync] `onScreen`: the chat in front of the person has nothing unread, unless marked unread (watermark 0).
+     * so only an explicit flag or marker counts until it ends.
+     * [read-sync] `onScreen`: the idle chat in front of the person has nothing unread, unless marked unread (watermark 0).
      */
     fun isUnread(row: SessionRow, serverUnread: Boolean, messaging: Boolean = false, selected: Boolean = false,
                  running: Boolean = false, onScreen: Boolean = false): Boolean {
-        if (onScreen && row.lastReadAt != 0.0 && !marked(row)) return false
+        if (onScreen && !running && row.lastReadAt != 0.0 && !marked(row)) return false
         if (!selected && marked(row)) return true
-        if (messaging || running) return false
+        if (messaging) return false
         var server = serverUnread
         if (server) localReads[row.id]?.let { cleared -> if (row.lastActive <= cleared) server = false }
         if (server) return true
-        if (selected) return false
+        if (running || selected) return false
         val watermark = seen[row.profile]?.get(row.id) ?: return false
         return row.messageCount > watermark
     }

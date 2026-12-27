@@ -191,7 +191,7 @@ object SessionWrite {
         return Snapshot.Fenced(Identity(UUID.randomUUID().toString(), revision, whole(o["runtime_generation"])))
     }
 
-    private fun whole(e: JsonElement?): Long? {
+    internal fun whole(e: JsonElement?): Long? {
         val p = e as? JsonPrimitive ?: return null
         if (p.isString) return null
         val n = p.doubleOrNull ?: return null

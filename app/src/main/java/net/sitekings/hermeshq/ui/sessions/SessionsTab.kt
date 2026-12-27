@@ -175,7 +175,7 @@ fun SessionsTab(
     val pullRequests by center.pullRequests.collectAsState()
     // [pr-status] The coding chats' pull requests, asked when the list or the coding projects change (each at most once a minute).
     LaunchedEffect(state.rows, settings.codingProjects, projects) {
-        val coding = state.rows.filter { !it.archived && center.isCoding(it.cwd, it.profile) }.map { it.profile to it.id }
+        val coding = state.rows.filter { !it.archived && center.isCoding(SessionProjects.key(it, projects)) }.map { it.profile to it.id }
         if (coding.isNotEmpty()) center.refreshPullRequests(coding)
     }
 
@@ -281,8 +281,8 @@ fun SessionsTab(
     }
 
     /** On a project's page, whether a chat belongs to it; elsewhere every chat does. */
-    fun inPage(cwd: String?, profile: String): Boolean =
-        (place as? SessionsPlace.Project)?.let { SessionProjects.key(cwd, profile, projects) == it.key } ?: true
+    fun inPage(project: String): Boolean =
+        (place as? SessionsPlace.Project)?.let { project == it.key } ?: true
 
     fun open(it: SessionItem) {
         val row = it.row ?: return
@@ -387,9 +387,9 @@ fun SessionsTab(
             state.rows.isEmpty() && state.error != null -> ErrorState(state.error!!) { model.refreshSessions() }
             searchesHere && query.isNotBlank() -> SearchResults(
                 query = query,
-                local = liveItems.filter { (botFilter == null || it.profile == botFilter) && inPage(it.cwd, it.profile) && SessionSearch.localMatch(it, query) },
+                local = liveItems.filter { (botFilter == null || it.profile == botFilter) && inPage(SessionProjects.key(it, projects)) && SessionSearch.localMatch(it, query) },
                 search = if (place is SessionsPlace.Project) search.copy(hits = search.hits.filter { h ->
-                    state.rows.firstOrNull { it.id == h.sessionId && it.profile == h.profile }?.let { inPage(it.cwd, it.profile) } == true
+                    state.rows.firstOrNull { it.id == h.sessionId && it.profile == h.profile }?.let { inPage(SessionProjects.key(it, projects)) } == true
                 }) else search,
                 botNames = botNames, bots = bots, onOpenItem = ::open,
                 onOpenHit = { hit ->
@@ -445,10 +445,17 @@ fun SessionsTab(
                                 onCoding = { key, on -> center.setCodingProject(key, on) },
                                 onSort = { key, sort -> center.setProjectSort(key, sort) },
                                 onRepository = { key -> sheet = ProjectSheet.Repository(key) },
-                                onFiles = { key -> sheet = ProjectSheet.Files(key, botFilter ?: projectOwner(projects, key) ?: homeBot) },
+                                projectRoot = (place as? SessionsPlace.Project)?.key?.let { k ->
+                                    val profile = projectOwner(projects, k) ?: return@let null
+                                    projects[profile]?.firstOrNull { SessionProjects.key(it, profile) == k }?.root
+                                },
+                                onFiles = { folder ->
+                                    val key = (place as? SessionsPlace.Project)?.key
+                                    sheet = ProjectSheet.Files(folder, botFilter ?: key?.let { projectOwner(projects, it) } ?: homeBot)
+                                },
                                 prCounts = (place as? SessionsPlace.Project)?.key?.takeIf { settings.coding(it) }?.let { k ->
                                     net.sitekings.hermeshq.sessions.PullRequestCard.counts(
-                                        (liveItems + archivedItems).filter { SessionProjects.key(it.cwd, it.profile, projects) == k }
+                                        (liveItems + archivedItems).filter { SessionProjects.key(it, projects) == k }
                                             .distinctBy { SessionListPipeline.key(it) }
                                             .map { pullRequests[net.sitekings.hermeshq.sessions.PullRequests.key(it.profile, it.id)] })
                                 },
@@ -459,7 +466,7 @@ fun SessionsTab(
                         ) { it ->
                             val row = it.row
                             val head = model.botFor(it.profile)?.let { b -> Head.forBot(b) } ?: Head.default(it.profile)
-                            val projectKey = SessionProjects.key(it.cwd, it.profile, projects)
+                            val projectKey = SessionProjects.key(it, projects)
                             val projectName = if (!byProject && projectKey != SessionProjects.homeKey) projectLabel(projectKey, names) else null
                             val botName = if (showBot) botNames[it.profile] ?: RosterRules.readableProfile(it.profile) else null
                             if (row == null) return@sessionGroups
@@ -475,7 +482,7 @@ fun SessionsTab(
                                         else perform(action)
                                     },
                                 ) {
-                                    val rowPr = pullRequests[net.sitekings.hermeshq.sessions.PullRequests.key(it.profile, it.id)]?.takeIf { _ -> center.isCoding(it.cwd, it.profile) }
+                                    val rowPr = pullRequests[net.sitekings.hermeshq.sessions.PullRequests.key(it.profile, it.id)]?.takeIf { _ -> center.isCoding(SessionProjects.key(it, projects)) }
                                     SessionRowLine(it, head, botName, projectName, detail, prefs.botFaces || !prefs.recentRows, onClick = { open(it) }, onLongClick = openMenu,
                                         rowColor = Color.Transparent,
                                         pr = rowPr, onPr = rowPr?.takeIf { p -> p.drawsMark }?.let { { prCard = row to net.sitekings.hermeshq.sessions.PullRequestCard.Focus.Lead } })
@@ -501,7 +508,7 @@ fun SessionsTab(
             ),
             botName = { botNames[it] ?: it },
         )
-        val infoPr = if (center.isCoding(row.cwd, row.profile)) pullRequests[net.sitekings.hermeshq.sessions.PullRequests.key(row.profile, row.id)]
+        val infoPr = if (center.isCoding(SessionProjects.key(row, projects))) pullRequests[net.sitekings.hermeshq.sessions.PullRequests.key(row.profile, row.id)]
             ?: net.sitekings.hermeshq.sessions.PrStatus(net.sitekings.hermeshq.sessions.PrStatus.State.UNKNOWN) else null
         ChatInfoSheet(row.displayTitle, rows, loadingUsage, onCopy = { ui.copy(it) }, onDismiss = { infoFor = null },
             pullRequests = net.sitekings.hermeshq.sessions.PullRequestCard.infoRows(infoPr),
@@ -512,7 +519,7 @@ fun SessionsTab(
         val k = net.sitekings.hermeshq.sessions.PullRequests.key(row.profile, row.id)
         val status = pullRequests[k] ?: net.sitekings.hermeshq.sessions.PrStatus(net.sitekings.hermeshq.sessions.PrStatus.State.UNKNOWN)
         val owner = botNames[row.profile] ?: RosterRules.readableProfile(row.profile)
-        val projectKey = SessionProjects.key(row.cwd, row.profile, projects)
+        val projectKey = SessionProjects.key(row, projects)
         val chat = PrCardChat(row.profile, row.id, row.displayTitle, owner, working = row.liveId { it in running } != null)
         androidx.compose.runtime.key(k, focus) {
             PullRequestCardSheet(
@@ -529,7 +536,7 @@ fun SessionsTab(
 
     moveFor?.let { row ->
         val own = projects[row.profile].orEmpty()
-        val current = SessionProjects.key(row.cwd, row.profile, projects)
+        val current = SessionProjects.key(row, projects)
         MoveToProjectDialog(
             chatTitle = row.displayTitle, from = projectLabel(current, labels),
             projects = own.map { SessionProjects.key(it, row.profile) to it.label }, currentKey = current, colors = order.colors,
@@ -605,8 +612,10 @@ private fun projectOwner(projects: Map<String, List<net.sitekings.hermeshq.sessi
 private fun composeIn(model: AppModel, center: SessionsCenter, ui: net.sitekings.hermeshq.ui.menus.ActionUi, profile: String, projectKey: String?, onOpen: (SessionRow) -> Unit) {
     ui.run("Couldn’t Start a New Chat", once = "new:$profile") {
         val project = projectKey?.let { k -> center.projects.value[profile]?.firstOrNull { SessionProjects.key(it, profile) == k } }
+        if (project == null && projectKey != null && projectKey != SessionProjects.homeKey)
+            throw net.sitekings.hermeshq.net.GatewayError("gateway-error", "Refresh projects and try again.")
         val id = center.newChatIn(profile, project)
-        onOpen(SessionRow(id, "New Chat", null, null, profile, 0.0, 0.0, 0, null, false, false, false, "new", cwd = project?.root))
+        onOpen(SessionRow(id, "New Chat", null, null, profile, 0.0, 0.0, 0, null, false, false, false, "new", cwd = project?.root?.takeIf { it.isNotBlank() }, projectId = project?.takeIf { it.useProjectId }?.id))
     }
 }
 
@@ -889,6 +898,7 @@ internal data class PageControls(
     val onSort: (String, ProjectSort) -> Unit = { _, _ -> },
     val onRepository: (String) -> Unit = {},
     val onFiles: (String) -> Unit = {},
+    val projectRoot: String? = null,
     /** [pr-buckets] A coding project's chats by pull request state (null: not a coding project page). */
     val prCounts: Map<net.sitekings.hermeshq.sessions.PrStatus.State, Int>? = null,
     val prPicked: net.sitekings.hermeshq.sessions.PrStatus.State? = null,
@@ -907,7 +917,7 @@ private fun ProjectPageHeader(g: SessionGroup, names: Map<String, String>, color
     val key = g.pageKey ?: SessionProjects.homeKey
     val home = key == SessionProjects.homeKey
     val name = projectLabel(key, names)
-    val folder = key.takeIf { !home && (it.startsWith("/") || it.startsWith("~")) }
+    val folder = (controls.projectRoot ?: key).takeIf { !home && (it.startsWith("/") || it.startsWith("~")) }
     var details by remember { mutableStateOf(false) }
     var switching by remember { mutableStateOf(false) }
     var more by remember { mutableStateOf(false) }
@@ -942,7 +952,7 @@ private fun ProjectPageHeader(g: SessionGroup, names: Map<String, String>, color
                 HQMenu(more, { more = false }) {
                     HQMenuItem("New Chat", Icons.Outlined.Edit) { more = false; onNewChat() }
                     if (folder != null) {
-                        HQMenuItem("Files", Icons.Outlined.Folder) { more = false; controls.onFiles(key) }
+                        HQMenuItem("Files", Icons.Outlined.Folder) { more = false; controls.onFiles(folder) }
                         HQMenuItem("Folder Details", Icons.Outlined.Info) { more = false; details = true }
                     }
                     HQMenuDivider()

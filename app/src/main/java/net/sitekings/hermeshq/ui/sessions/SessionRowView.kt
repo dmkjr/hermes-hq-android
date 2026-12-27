@@ -159,7 +159,10 @@ internal fun SessionRowLine(
         Box(Modifier.width(12.dp).height(rowLine), Alignment.Center) {
             when {
                 needs -> Box(Modifier.size(6.5.dp).rotate(45f).background(HQColors.orange))
-                working -> WorkingRing(10.5.dp)
+                working -> {
+                    WorkingRing(10.5.dp)
+                    if (unread) Box(Modifier.size(5.dp).clip(CircleShape).background(UnreadBlue))
+                }
                 unread -> Box(Modifier.size(7.dp).clip(CircleShape).background(UnreadBlue))
             }
         }

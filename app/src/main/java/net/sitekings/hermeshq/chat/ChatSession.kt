@@ -1521,6 +1521,8 @@ class ChatSession(
 
     private fun removeSlashRow(id: String) = setMessages(messages.filter { it.id != id })
 
+    private val compression = CompressMutation()
+
     /** The slash dispatcher (upstream `SlashRunner.performSlash`, spec 1x-menus §8.2). */
     fun runSlash(text: String) {
         val command = text.trim()
@@ -1536,6 +1538,14 @@ class ChatSession(
             SlashCatalog.Surface.Picker("model") -> { _state.value = _state.value.copy(screenAsk = ScreenAsk.Models(arg.ifEmpty { null })); return }
             SlashCatalog.Surface.Action("help") -> { _state.value = _state.value.copy(screenAsk = ScreenAsk.Commands); return }
             SlashCatalog.Surface.Action("new") -> { _state.value = _state.value.copy(screenAsk = ScreenAsk.NewChat(arg)); return }
+            SlashCatalog.Surface.Action("queue") -> {
+                if (SlashCatalog.queueControl(arg)) {
+                    val count = queue.size + serverAdmissions.size
+                    appendSlashRow(shown, if (count == 0) "The queue is empty. Type /queue followed by a message."
+                        else "Queued messages: $count. Manage them above the message field.")
+                } else send(arg, mode = SendMode.QUEUE)
+                return
+            }
             SlashCatalog.Surface.Action("stop") -> { stop(); appendSlashRow(shown, "Stopped."); return }
             SlashCatalog.Surface.Action("btw") -> { startSideTask(SideTaskKind.BTW, shown, name, arg, command); return }
             SlashCatalog.Surface.Action("background") -> { startSideTask(SideTaskKind.BACKGROUND, shown, name, arg, command); return }
@@ -1569,7 +1579,9 @@ class ChatSession(
                     }
                     SlashCatalog.Surface.Action("compress") -> {
                         updateSlashRow(row, if (arg.isEmpty()) "Compressing…" else "Compressing around “$arg”…")
-                        val r = sessionCall("session.compress", 300_000) { if (arg.isNotEmpty()) put("focus_topic", arg) }
+                        val r = if (conn.sessionAuthority) compression.send(
+                            net.sitekings.hermeshq.actions.ConnectionTransport(conn), storedId, profile, arg
+                        ) else sessionCall("session.compress", 300_000) { if (arg.isNotEmpty()) put("focus_topic", arg) }
                         SlashResults.render(r).ifEmpty { "Compressed." }
                     }
                     is SlashCatalog.Surface.Rpc -> SlashResults.render(sessionCall(s.method, 60_000) { }).ifEmpty { "/$name: done" }

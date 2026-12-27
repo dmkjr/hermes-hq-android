@@ -8,6 +8,12 @@ version section, then run `tools/publish-update.sh`.
 
 ## [Unreleased]
 
+### Fixed
+
+- Sessions respects saved project membership across profiles, including projects without folders. Moving a chat to a membership-based project keeps its working directory.
+- Explicit unread dots can appear inside the Working ring. Queued admissions and completed helpers no longer light up the ring, and a late poll cannot restore an ended turn.
+- Use `/queue` or `/q` to queue a message. Compression uses a versioned edit on gateways that advertise session authority.
+
 ## [0.4.28] - 2026-12-15
 
 ### Changed

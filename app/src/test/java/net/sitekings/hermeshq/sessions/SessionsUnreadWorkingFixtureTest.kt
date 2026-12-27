@@ -25,7 +25,7 @@ import javax.crypto.KeyGenerator
 
 /**
  * The Chats list's unread, working and newest-message rules against upstream's fixture (`--seed default`,
- * windows/ci/fixtures/sessions-gateway.py): the add-on's working ledger holds a chat's dot until its turn ends, the
+ * windows/ci/fixtures/sessions-gateway.py): the add-on's working ledger keeps explicit unread alongside Working, the
  * row's second line is the chat's newest message (`order=latest`), and reading a chat writes the gateway's watermark
  * only while it doesn't already cover the chat. Skipped unless HERMES_SESSIONS_UNREAD_FIXTURE names the credentials file.
  */
@@ -74,13 +74,17 @@ class SessionsUnreadWorkingFixtureTest {
         // The newest message, not the first request.
         assertTrue("newest read", pump(20) { row("s-trip").latest?.startsWith("Three quiet picks") == true })
 
-        // Another device marks Garden unread while the gateway runs a turn in it: no dot until the turn ends.
+        // Another device marks Garden unread while the gateway runs a turn in it: the dot stays visible.
         hook(url, "/__fixture/mode", """{"working":["s-garden"]}""")
         hook(url, "/__fixture/read", """{"id":"s-garden","unread":true}""")
         model.refreshSessions()
         runBlocking { center.readLedger() }
         assertTrue("working", pump(15) { "s-garden" in center.running.value && row("s-garden").serverUnread })
-        assertEquals(false, row("s-garden").unread)
+        assertTrue(row("s-garden").unread)
+        val during = patches(url, "s-garden")
+        model.markChatRead("s-garden", "default")
+        assertTrue(row("s-garden").unread)
+        assertEquals(during, patches(url, "s-garden"))
         hook(url, "/__fixture/mode", """{"working":[]}""")
         runBlocking { center.readLedger() }
         assertTrue("its dot once the turn ended", pump(15) { "s-garden" !in center.running.value && row("s-garden").unread })

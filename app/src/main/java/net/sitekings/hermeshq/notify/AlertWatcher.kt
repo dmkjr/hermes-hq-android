@@ -33,7 +33,7 @@ class AlertWatcher(private val model: AppModel, private val notifier: Notifier, 
                     val prev = seenReplies.put(key, r.sortTime)
                     if (prev == null || r.sortTime <= prev || !r.unread) continue
                     // [project-mute] A project on Only When It Needs Me or Mute keeps finished replies quiet.
-                    if (projectQuiet(r.cwd, r.profile)) continue
+                    if (projectQuiet(r)) continue
                     reply(ChatTarget(r.id, r.profile, r.displayTitle, account()), model.ownerName(r.profile), r.displayTitle, r.preview, bot = false)
                 }
             }
@@ -61,8 +61,8 @@ class AlertWatcher(private val model: AppModel, private val notifier: Notifier, 
         }
     }
 
-    private fun projectQuiet(cwd: String?, profile: String): Boolean = runCatching {
-        model.sessionsCenter(notifier.context).notifyLevel(cwd, profile) != net.sitekings.hermeshq.sessions.ProjectNotify.ALL
+    private fun projectQuiet(row: net.sitekings.hermeshq.model.SessionRow): Boolean = runCatching {
+        model.sessionsCenter(notifier.context).notifyLevel(row) != net.sitekings.hermeshq.sessions.ProjectNotify.ALL
     }.getOrDefault(false)
 
     fun reset() { seenReplies.clear(); seenAsks.clear() }

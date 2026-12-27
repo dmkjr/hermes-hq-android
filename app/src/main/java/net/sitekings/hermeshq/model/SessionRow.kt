@@ -48,6 +48,7 @@ data class SessionRow(
     /** Lineage: earlier segments of a compacted chat (live work can still be keyed by one). */
     val lineageIds: List<String> = emptyList(),
     val lineageRootId: String? = null,
+    val projectId: String? = null,
 ) {
     val displayTitle: String get() =
         title?.trim()?.takeIf { it.isNotEmpty() } ?: RosterRules.rowPreview(preview).takeIf { it.isNotEmpty() } ?: "Untitled Chat"
@@ -61,6 +62,10 @@ data class SessionRow(
      * true for "marked unread" (0) or "never read anywhere" (null).
      */
     val readOnGateway: Boolean get() = lastReadAt?.let { it > 0 && it >= recency } ?: false
+
+    /** Suppress a stale list echo only through the gateway timestamp this device actually read. */
+    internal fun afterLocalRead(through: Double?): SessionRow =
+        if (unread && through != null && lastActive <= through) copy(unread = false) else this
 
     /** Live work can still be keyed by a previous segment after compaction (`liveId(where:)`). */
     fun liveId(matches: (String) -> Boolean): String? {
@@ -88,6 +93,7 @@ data class SessionRow(
                 unread = o.bool("unread") == true,
                 archived = o.bool("archived") == true,
                 slice = slice,
+                projectId = o.text("project_id")?.trim()?.takeIf { it.isNotEmpty() },
                 cwd = o.text("cwd")?.trim()?.takeIf { it.isNotEmpty() },
                 inputTokens = num("input_tokens")?.toLong() ?: 0,
                 outputTokens = num("output_tokens")?.toLong() ?: 0,

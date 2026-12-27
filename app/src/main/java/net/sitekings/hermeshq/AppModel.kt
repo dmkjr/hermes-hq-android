@@ -953,13 +953,13 @@ class AppModel(private val context: Context) {
     /**
      * Read state for chats this device has read (open, leave): "profile/id" → server seconds read through. A sessions
      * refresh that still reports such a chat unread (the gateway's watermark hadn't caught up, or our write was lost) is
-     * shown read unless the chat moved on past that point (iOS BotStore+ReadSync, 2s tolerance).
+     * shown read only through the actual server activity observed. A fast reply can arrive within a second.
      */
     private val readThrough = java.util.concurrent.ConcurrentHashMap<String, Double>()
 
     private fun applyReadThrough(rows: List<SessionRow>): List<SessionRow> = rows.map { r ->
         val through = readThrough["${r.profile}/${r.id}"]
-        if (r.unread && through != null && r.lastActive <= through + 2.0) r.copy(unread = false) else r
+        r.afterLocalRead(through)
     }
 
     // ---- Unread (upstream SessionStore + SessionUnreadState, §9.3 and [read-sync]) ---------------------------------
@@ -1013,7 +1013,10 @@ class AppModel(private val context: Context) {
     /** Either unread source says this listed chat is unread (upstream `SessionStore.isUnreadNow`). */
     private fun isUnreadNow(row: SessionRow): Boolean {
         val key = "${row.profile}/${row.id}"
-        return unreadState.isUnread(row, serverUnread = row.unread, selected = key == selectedKey, running = isRunning(row), onScreen = key == seenKey)
+        val messaging = row.slice == "messaging" || net.sitekings.hermeshq.sessions.ChatSource.id(row.source) in
+            net.sitekings.hermeshq.sessions.ChatSource.messaging
+        return unreadState.isUnread(row, serverUnread = row.unread, messaging = messaging,
+            selected = key == selectedKey, running = isRunning(row), onScreen = key == seenKey)
     }
 
     /** Lays the device's read state, the running set and the newest messages over [rawRows]. */
@@ -1027,7 +1030,7 @@ class AppModel(private val context: Context) {
 
     /**
      * [unread-working] The chats at work changed (SessionsCenter: `session.active_list`, the working ledger, background
-     * commands and helpers, the open chats' turns): their rows hold no dot until the work ends.
+     * commands and helpers, the open chats' turns): only explicit unread flags count while running.
      */
     fun setRunning(ids: Set<String>) {
         if (ids == runningIds) return
@@ -1056,9 +1059,10 @@ class AppModel(private val context: Context) {
         val key = "$profile/$storedId"
         val row = rawRows.firstOrNull { it.id == storedId && it.profile == profile }
         val now = System.currentTimeMillis() / 1000.0
+        if (row?.let(::isRunning) ?: (storedId in runningIds)) return
         if (row != null && leaving && net.sitekings.hermeshq.sessions.SessionUnreadState.markedUnread(row, unreadState)) return
         selectedKey = key
-        readThrough[key] = maxOf(readThrough[key] ?: 0.0, row?.lastActive ?: 0.0, now)
+        if (row != null) readThrough[key] = maxOf(readThrough[key] ?: 0.0, row.lastActive)
         if (row != null) {
             unreadState = unreadState.opened(row, clearServerLocally = false)
             saveReadState()

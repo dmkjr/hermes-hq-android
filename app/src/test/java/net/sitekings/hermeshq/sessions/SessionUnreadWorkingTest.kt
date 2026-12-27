@@ -37,12 +37,26 @@ class SessionUnreadWorkingTest {
         assertFalse("never seen: no local verdict", SessionUnreadState().isUnread(row(), serverUnread = false))
     }
 
-    @Test fun runningChatHoldsNoDotUntilItEnds() {
+    @Test fun runningChatShowsExplicitUnreadOnly() {
         val s = SessionUnreadState().observe(listOf(row(count = 2)))
         val grown = row(count = 8, unread = true, readAt = 50.0)
-        assertFalse(s.isUnread(grown, serverUnread = true, running = true))
+        assertTrue(s.isUnread(grown, serverUnread = true, running = true))
+        assertTrue(s.isUnread(grown, true, running = true, onScreen = true))
+        assertFalse(s.isUnread(grown, false, running = true))
+        assertFalse(s.isUnread(grown, true, messaging = true, running = true))
+        val cleared = s.opened(grown, true)
+        assertFalse(cleared.isUnread(grown, true, running = true))
+        assertTrue(cleared.isUnread(grown.copy(lastActive = 101.0), true, running = true))
         assertTrue(s.isUnread(grown, serverUnread = true, running = false))
         assertTrue("a marker shows anyway", s.mark(grown).isUnread(grown, serverUnread = false, running = true))
+    }
+
+    @Test fun rapidReplyAfterReadKeepsExplicitFlag() {
+        val read = row(active = 100.0, unread = true)
+        assertFalse(read.afterLocalRead(100.0).unread)
+        val reply = read.copy(lastActive = 100.1).afterLocalRead(100.0)
+        assertTrue(SessionUnreadState().isUnread(reply, reply.unread, selected = true, running = true, onScreen = true))
+        assertFalse(SessionUnreadState().isUnread(reply, false, selected = true, running = true, onScreen = true))
     }
 
     @Test fun onScreenAndSelected() {
@@ -184,5 +198,20 @@ class SessionUnreadWorkingTest {
         val moved = row(id = "a", active = 100.0, count = 4)
         assertEquals(listOf("a"), SessionLatestRules.candidates(listOf(moved), kept, emptyMap(), emptySet()).map { it.id })
         assertEquals(kept["default/a"], SessionLatestMessage.fromJson(kept["default/a"]!!.toJson()))
+    }
+
+    @Test fun admissionsAreNotExecution() {
+        val data = kotlinx.serialization.json.Json.parseToJsonElement("""
+            {"sessions":[{"id":"waiting","kind":"admission","status":"queued"},
+                         {"id":"worker","kind":"admission","status":"queued"},{"id":"worker","kind":"turn"}]}
+        """)
+        assertEquals(setOf("worker"), WorkingLedger.ids(data))
+    }
+
+    @Test fun finishedHelpersLeaveBackgroundWorkAlone() {
+        val data = kotlinx.serialization.json.Json.parseToJsonElement("""
+            {"sessions":[{"session_id":"a","background":1,"tasks":[{"subagent_id":"t","status":"Completed"}]}]}
+        """)
+        assertEquals(WorkingLedger.RosterWork(0, 1), WorkingLedger.rosterCounts(data)["a"])
     }
 }

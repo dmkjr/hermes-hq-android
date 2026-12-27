@@ -27,12 +27,33 @@ object WorkingLedger {
     /** Minimum spacing between reads a `sessions.changed` asks for. */
     const val POKE_COOLDOWN_MS = 2_000L
 
+    private val terminal = setOf("completed", "finished", "failed", "cancelled", "canceled", "interrupted", "done")
+
+    // Main-thread owned. A failed poll leaves that route's last valid answer intact.
+    internal class Cache {
+        private val routes = mutableMapOf<String, Set<String>>()
+        private val ended = mutableMapOf<String, Long>()
+        val active get() = routes.values.flatten().toSet()
+
+        fun finish(ids: Set<String>, now: Long) {
+            ids.forEach { ended[it] = now }
+            routes.replaceAll { _, previous -> previous - ids }
+        }
+
+        fun accept(path: String, started: Long, ids: Set<String>) {
+            ended.entries.removeIf { started - it.value > 60_000 }
+            routes[path] = ids.filterTo(mutableSetOf()) { (ended[it] ?: Long.MIN_VALUE) < started }
+        }
+    }
+
     /** Helper and background-command counts of one chat (`RosterWork`). */
     data class RosterWork(val subagents: Int, val background: Int)
 
     /** The stored ids a `{"sessions": [{"id": …}]}` answer names. */
     fun ids(json: JsonElement?): Set<String> =
-        json.asObj()?.arr("sessions")?.mapNotNull { it.asObj()?.str("id")?.takeIf { s -> s.isNotEmpty() } }?.toSet() ?: emptySet()
+        json.asObj()?.arr("sessions")?.mapNotNull { it.asObj()?.takeUnless { row ->
+            row.str("kind") == "admission" && row.str("status") == "queued"
+        }?.str("id")?.takeIf { s -> s.isNotEmpty() } }?.toSet() ?: emptySet()
 
     /** `{"sessions": [{"session_id", "subagents", "background", "tasks": [...]}]}` → stored ids with live counts. */
     fun rosterCounts(json: JsonElement?): Map<String, RosterWork> {
@@ -44,7 +65,10 @@ object WorkingLedger {
                 val n = (row[key] as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull ?: return 0
                 return if (n.isFinite() && n > 0) kotlin.math.floor(n).toInt() else 0
             }
-            val tasks = row.arr("tasks")?.count { (it as? JsonObject)?.str("subagent_id")?.isNotEmpty() == true } ?: 0
+            val tasks = row.arr("tasks")?.count {
+                val task = it as? JsonObject ?: return@count false
+                !task.str("subagent_id").isNullOrBlank() && task.str("status")?.lowercase() !in terminal
+            } ?: 0
             val subagents = maxOf(count("subagents"), tasks)
             val background = count("background")
             if (subagents > 0 || background > 0) out[id] = RosterWork(subagents, background)

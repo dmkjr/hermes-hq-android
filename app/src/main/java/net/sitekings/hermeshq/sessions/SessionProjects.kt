@@ -5,6 +5,10 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import net.sitekings.hermeshq.actions.SessionTransport
+import net.sitekings.hermeshq.actions.SessionWrite
+import net.sitekings.hermeshq.model.SessionRow
 import kotlinx.serialization.json.intOrNull
 import java.text.Normalizer
 
@@ -18,12 +22,31 @@ data class SessionProject(
     val isAuto: Boolean = false,
     val sessionCount: Int? = null,
     val hasMore: Boolean? = null,
+    val sessionIds: Set<String>? = null,
+    val useProjectId: Boolean = root.isBlank(),
 ) {
+    internal fun creationFields() = buildJsonObject {
+        if (useProjectId) put("project_id", JsonPrimitive(id))
+        else { put("cwd", JsonPrimitive(root)); put("cwd_explicit", JsonPrimitive(true)) }
+    }
+
+    internal suspend fun move(t: SessionTransport, row: SessionRow): String? {
+        if (useProjectId) {
+            SessionWrite.patch(t, row.id, row.profile,
+                JsonObject(mapOf("project_membership" to JsonPrimitive(id))))
+            return null
+        }
+        val answer = t.call("session.workspace.move", buildJsonObject {
+            put("cwd", JsonPrimitive(root)); put("session_key", JsonPrimitive(row.id)); put("profile", JsonPrimitive(row.profile))
+        }, 30_000)
+        return text((answer as? JsonObject)?.get("cwd")) ?: root
+    }
+
     companion object {
         private fun text(e: JsonElement?): String? = (e as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.takeIf { it.isNotEmpty() }
         private fun flag(e: JsonElement?): Boolean? = (e as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull
 
-        /** The tree's projects a chat can move to: every project with a folder (not the folder-less Home bucket). */
+        /** The tree's projects a chat can move to: saved and discovered projects (not the folder-less Home bucket). */
         fun decodeTree(json: JsonElement?): List<SessionProject> {
             val list = ((json as? JsonObject)?.get("projects") as? JsonArray) ?: return emptyList()
             return list.mapNotNull { e ->
@@ -35,10 +58,18 @@ data class SessionProject(
                 val own = text(node["path"]) ?: text(node["primary_path"])
                 val repoPaths = repos.mapNotNull { text(it["path"]) }
                 val lanes = repos.flatMap { r -> ((r["groups"] as? JsonArray) ?: JsonArray(emptyList())).mapNotNull { (it as? JsonObject)?.let { g -> text(g["path"]) } } }
-                val root = own ?: repoPaths.firstOrNull() ?: return@mapNotNull null
+                val auto = flag(node["isAuto"]) == true || flag(node["is_auto"]) == true
+                val folders = (node["folders"] as? JsonArray)?.mapNotNull(::text)
+                val members = ((node["sessionIds"] ?: node["session_ids"]) as? JsonArray)?.mapNotNull(::text)?.toSet()
+                val byId = !auto && (own == null || members != null || folders != null)
+                // Repos in a membership-only node can be the members' unrelated working directories.
+                val registeredOnly = own == null && !auto && (members != null || folders != null)
+                val root = own ?: (if (registeredOnly) folders?.firstOrNull() else repoPaths.firstOrNull()).orEmpty()
+                if (auto && root.isEmpty()) return@mapNotNull null
                 SessionProject(
-                    id = id, label = label, root = root, paths = listOfNotNull(own) + repoPaths + lanes,
-                    isAuto = flag(node["isAuto"]) == true || flag(node["is_auto"]) == true,
+                    id = id, label = label, root = root, paths = if (registeredOnly) folders.orEmpty() else listOfNotNull(own) + folders.orEmpty() + repoPaths + lanes,
+                    useProjectId = byId, sessionIds = members,
+                    isAuto = auto,
                     sessionCount = (node["sessionCount"] as? JsonPrimitive)?.intOrNull ?: (node["session_count"] as? JsonPrimitive)?.intOrNull,
                     hasMore = flag(node["hasMore"]) ?: flag(node["has_more"]),
                 )
@@ -70,7 +101,7 @@ data class SessionProject(
     }
 }
 
-/** A project the list can be narrowed to or grouped by. Under All two bots' projects on one folder are one entry. */
+/** A project the list can be narrowed to or grouped by. Legacy folder keys remain shared. */
 data class SessionProjectEntry(val key: String, val label: String, val pathSuffix: String? = null) {
     val displayName: String get() = pathSuffix?.let { "$label · $it" } ?: label
 }
@@ -79,26 +110,40 @@ object SessionProjects {
     const val homeKey = "home"
     const val homeLabel = "Home"
 
-    /** A project's key: its folder (no trailing slash), else `id:<profile>/<id>`. */
+    /** Membership keys are profile-scoped. Legacy trees keep their existing folder keys. */
     fun key(project: SessionProject, profile: String): String {
         var root = project.root.trim()
         while (root.length > 1 && root.endsWith("/")) root = root.dropLast(1)
-        return if (root.isEmpty()) "id:$profile/${project.id}" else root
+        return if (project.useProjectId || root.isEmpty()) "id:$profile/${project.id}" else root
     }
 
-    /** A chat's project key, Home when no project of its bot holds its folder. */
-    fun key(cwd: String?, profile: String, projectsByProfile: Map<String, List<SessionProject>>): String {
-        val projects = projectsByProfile[profile]?.takeIf { it.isNotEmpty() } ?: return homeKey
-        val id = SessionProject.owner(cwd, projects) ?: return homeKey
-        val project = projects.firstOrNull { it.id == id } ?: return homeKey
-        return key(project, profile)
+    private fun owner(cwd: String?, projects: List<SessionProject>, id: String?, projectId: String?): SessionProject? {
+        if (projectId != null) return projects.firstOrNull { it.id == projectId }
+        if (id != null) {
+            val members = projects.filter { it.sessionIds?.contains(id) == true }
+            members.firstOrNull { !it.isAuto }?.let { return it }
+            members.firstOrNull()?.let { return it }
+        }
+        val legacy = projects.filter { it.sessionIds == null }
+        val match = SessionProject.owner(cwd, legacy) ?: return null
+        return legacy.firstOrNull { it.id == match }
     }
 
-    /** The project holding a chat's folder, with its key, for the chat's header; null when the chat is Home's. */
-    fun holder(cwd: String?, profile: String, projectsByProfile: Map<String, List<SessionProject>>): Pair<String, SessionProject>? {
-        val projects = projectsByProfile[profile]?.takeIf { it.isNotEmpty() } ?: return null
-        val id = SessionProject.owner(cwd, projects) ?: return null
-        val project = projects.firstOrNull { it.id == id }?.takeIf { it.label.isNotBlank() } ?: return null
+    fun key(cwd: String?, profile: String, projectsByProfile: Map<String, List<SessionProject>>,
+            id: String? = null, projectId: String? = null): String {
+        val found = owner(cwd, projectsByProfile[profile].orEmpty(), id, projectId)
+        return found?.let { key(it, profile) } ?: projectId?.let { "id:$profile/$it" } ?: homeKey
+    }
+
+    fun key(item: SessionItem, projects: Map<String, List<SessionProject>>) =
+        key(item.cwd, item.profile, projects, item.id, item.row?.projectId)
+
+    fun key(row: SessionRow, projects: Map<String, List<SessionProject>>) =
+        key(row.cwd, row.profile, projects, row.id, row.projectId)
+
+    fun holder(cwd: String?, profile: String, projectsByProfile: Map<String, List<SessionProject>>,
+               id: String? = null, projectId: String? = null): Pair<String, SessionProject>? {
+        val project = owner(cwd, projectsByProfile[profile].orEmpty(), id, projectId) ?: return null
         return key(project, profile) to project
     }
 

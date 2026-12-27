@@ -81,6 +81,7 @@ object SlashCatalog {
         Spec("/journey", aliases = listOf("/learning", "/memory-graph"), surface = Surface.Action("journey")),
         Spec("/model", "Switch the model for this session", surface = Surface.Picker("model"), hidden = true),
         Spec("/resume", "Resume a saved session", listOf("/sessions", "/switch"), Surface.Picker("session"), argumentMode = "mixed"),
+        Spec("/queue", "Queue a prompt for the next turn", listOf("/q"), Surface.Action("queue"), argumentMode = "text"),
         Spec("/compress", "Compress this conversation context", listOf("/compact"), Surface.Action("compress"), argumentMode = "text"),
         Spec("/btw", "Ask a side question about this conversation without interrupting it", listOf("/side"), Surface.Action("btw"), argumentMode = "text"),
         Spec("/bg", "Run a prompt in a background session", listOf("/background"), Surface.Action("background"), argumentMode = "text"),
@@ -277,6 +278,20 @@ object SlashCatalog {
     // ---- Slash text ----
 
     private val commandPattern = Regex("^/[^\\s/]*(?:\\s|$)")
+
+    /** Queue management belongs in the local card, never in a bot prompt. */
+    internal fun queueControl(argument: String): Boolean {
+        val words = argument.trim().split(Regex("\\s+"), limit = 4)
+        val args = words.drop(1)
+        fun index(s: String) = s.all { it.isDigit() }
+        return when (words.first().lowercase()) {
+            "", "list", "clear" -> args.isEmpty()
+            "rm" -> args.size <= 1 && args.all(::index)
+            "move" -> args.size <= 2 && args.all(::index)
+            "edit" -> args.isEmpty() || index(args.first())
+            else -> false
+        }
+    }
 
     /** `/usage`, `/plan do it` are commands; `/usr/local/bin` and `run /x` are prose. */
     fun matches(text: String) = commandPattern.containsMatchIn(text.trim())

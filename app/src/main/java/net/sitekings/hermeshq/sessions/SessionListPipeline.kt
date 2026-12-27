@@ -134,7 +134,7 @@ object SessionListPipeline {
         val picked = if (input.prefs.pills == SessionPills.PROJECTS) picked(input) else emptySet()
         for (s in input.live) {
             if (input.botFilter != null && s.profile != input.botFilter) continue
-            if (picked.isNotEmpty() && SessionProjects.key(s.cwd, s.profile, input.projectsByProfile) !in picked) continue
+            if (picked.isNotEmpty() && SessionProjects.key(s, input.projectsByProfile) !in picked) continue
             for (chip in SessionStatusChip.liveChips) if (matches(chip, s)) counts[chip] = (counts[chip] ?: 0) + 1
         }
         val done = input.archived.count { input.botFilter == null || it.profile == input.botFilter }
@@ -151,7 +151,7 @@ object SessionListPipeline {
         for (s in pool) {
             if (input.botFilter != null && s.profile != input.botFilter) continue
             if (!seen.add(key(s))) continue
-            if (picked.isNotEmpty() && SessionProjects.key(s.cwd, s.profile, input.projectsByProfile) !in picked) continue
+            if (picked.isNotEmpty() && SessionProjects.key(s, input.projectsByProfile) !in picked) continue
             counts[s.status] = (counts[s.status] ?: 0) + 1
         }
         return counts
@@ -205,7 +205,7 @@ object SessionListPipeline {
         val wholeSeen = HashSet<String>()
         for (s in pool) {
             if (countsWhole && (prefs.statusFilter.isEmpty() || s.status in prefs.statusFilter)) {
-                val found = SessionProjects.key(s.cwd, s.profile, input.projectsByProfile)
+                val found = SessionProjects.key(s, input.projectsByProfile)
                 if ((!s.pinned || found != SessionProjects.homeKey) && wholeSeen.add(key(s)) && (picked.isEmpty() || found in picked)) {
                     wholeByProject[found] = (wholeByProject[found] ?: 0) + 1
                 }
@@ -214,7 +214,7 @@ object SessionListPipeline {
             if (prefs.statusFilter.isNotEmpty() && s.status !in prefs.statusFilter) continue
             val id = key(s)
             if (needsProject) {
-                val found = SessionProjects.key(s.cwd, s.profile, input.projectsByProfile)
+                val found = SessionProjects.key(s, input.projectsByProfile)
                 if (picked.isNotEmpty() && found !in picked) continue
                 projectOf[id] = found
             }
@@ -258,7 +258,7 @@ object SessionListPipeline {
 
         fun projectGroups(rows: List<SessionItem>): List<SessionGroup> {
             val entries = input.projects.associateBy { it.key }
-            var groups = bucketed(rows) { s -> val k = project(s); (projectPrefix + k) to (entries[k]?.label ?: SessionProjects.homeLabel) }.toMutableList()
+            var groups = bucketed(rows) { s -> val k = project(s); (projectPrefix + k) to (entries[k]?.label ?: if (k == SessionProjects.homeKey) SessionProjects.homeLabel else k.substringAfterLast('/')) }.toMutableList()
             if (prefs.groupBy == SessionGroupBy.PROJECT && prefs.statusFilter.isEmpty() && picked.isEmpty()) {
                 val present = groups.map { it.id }.toSet()
                 val saved = input.projectsByProfile.flatMap { (profile, projects) ->

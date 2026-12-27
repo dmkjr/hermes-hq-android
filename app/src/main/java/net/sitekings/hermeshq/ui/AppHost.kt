@@ -268,8 +268,9 @@ private fun SignedIn(model: AppModel) {
         val projectsByProfile by sessionsCenter.projects.collectAsState()
         val projectSettings by sessionsCenter.settings.collectAsState()
         val sessionRows by model.sessions.collectAsState()
-        val chatCwd = state.model.cwd ?: sessionRows.rows.firstOrNull { it.id == top.storedId && it.profile == top.profile }?.cwd
-        val projectBadge = if (botChat) null else net.sitekings.hermeshq.sessions.SessionProjects.holder(chatCwd, top.profile, projectsByProfile)
+        val chatRow = sessionRows.rows.firstOrNull { it.id == top.storedId && it.profile == top.profile }
+        val chatCwd = state.model.cwd ?: chatRow?.cwd
+        val projectBadge = if (botChat) null else net.sitekings.hermeshq.sessions.SessionProjects.holder(chatCwd, top.profile, projectsByProfile, top.storedId, chatRow?.projectId)
             ?.let { (key, project) ->
                 val look = projectSettings.projectLooks[key]
                 net.sitekings.hermeshq.ui.chat.ChatProjectBadge(
@@ -279,7 +280,7 @@ private fun SignedIn(model: AppModel) {
             }
         // [pr-status] A coding chat's pull request: its mark before the title, asked fresh when the chat opens and after each turn.
         val pullRequests by sessionsCenter.pullRequests.collectAsState()
-        val chatCoding = !botChat && sessionsCenter.isCoding(chatCwd, top.profile)
+        val chatCoding = !botChat && sessionsCenter.isCoding(net.sitekings.hermeshq.sessions.SessionProjects.key(chatCwd, top.profile, projectsByProfile, top.storedId, chatRow?.projectId))
         LaunchedEffect(top.storedId, top.profile, chatCoding, state.busy) {
             if (chatCoding && !state.busy) sessionsCenter.refreshPullRequests(listOf(top.profile to top.storedId), force = true)
         }

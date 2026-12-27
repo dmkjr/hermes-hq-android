@@ -190,8 +190,8 @@ class SessionsCenter internal constructor(private val model: AppModel, private v
         if (turns != openTurns) {
             // A turn of this app's ended: its row stops saying Working… now, and a ledger read already out can't bring it back.
             val now = System.currentTimeMillis()
-            (openTurns - turns).forEach { ended[it] = now }
-            ledgerTurns = ledgerTurns - (openTurns - turns)
+            ledgerBy.finish(openTurns - turns, now)
+            ledgerTurns = ledgerBy.active
             openTurns = turns
             pushRunning()
         }
@@ -205,7 +205,7 @@ class SessionsCenter internal constructor(private val model: AppModel, private v
     @Volatile private var ledgerWork: Map<String, WorkingLedger.RosterWork> = emptyMap()
     @Volatile private var openTurns: Set<String> = emptySet()
     private var ledgerJob: Job? = null
-    private val ledgerBy = HashMap<String, Set<String>>()
+    private val ledgerBy = WorkingLedger.Cache()
     private val missingSince = HashMap<String, Long>()
     private var rosterBy: Map<String, Map<String, WorkingLedger.RosterWork>> = emptyMap()
     private var rosterMissingSince = 0L
@@ -227,7 +227,10 @@ class SessionsCenter internal constructor(private val model: AppModel, private v
     }
 
     /** One read of both ledger routes; a route that failed keeps its last word, a missing one is asked again later. */
-    suspend fun readLedger() {
+    private val ledgerGate = kotlinx.coroutines.sync.Mutex()
+    suspend fun readLedger() = ledgerGate.withLock { readLedgerOnce() }
+
+    private suspend fun readLedgerOnce() {
         val http = model.connection?.http ?: return
         val started = System.currentTimeMillis()
         var any = false
@@ -236,19 +239,29 @@ class SessionsCenter internal constructor(private val model: AppModel, private v
             if (since != null && started - since < WorkingLedger.MISSING_RECHECK_MS) continue
             try {
                 val a = http.request("GET", path, timeoutS = 10)
+                if (model.connection?.http !== http) return
                 when {
-                    a.ok -> { missingSince.remove(path); ledgerBy[path] = WorkingLedger.ids(a.json()); any = true }
-                    a.status == 404 || a.status == 503 -> { missingSince[path] = started; ledgerBy.remove(path); any = true }
+                    a.ok -> {
+                        val json = a.json()
+                        if (json.asObj()?.get("sessions") !is kotlinx.serialization.json.JsonArray) continue
+                        missingSince.remove(path)
+                        ledgerBy.accept(path, started, WorkingLedger.ids(json))
+                        any = true
+                    }
+                    a.status == 404 || a.status == 503 -> { missingSince[path] = started; ledgerBy.accept(path, started, emptySet()); any = true }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { /* keeps its last word */ }
         }
         if (!any) return
-        val next = ledgerBy.values.flatten().toSet() - endedTurns()
+        val next = ledgerBy.active
         if (next != ledgerTurns) { ledgerTurns = next; pushRunning() }
     }
 
     /** One `subagent.roster` per bot (two at a time); a gateway without the call is asked again after a while. */
-    suspend fun readRoster() {
+    private val rosterGate = kotlinx.coroutines.sync.Mutex()
+    suspend fun readRoster() = rosterGate.withLock { readRosterOnce() }
+
+    private suspend fun readRosterOnce() {
         val conn = model.connection ?: return
         if (rosterMissingSince > 0 && System.currentTimeMillis() - rosterMissingSince < WorkingLedger.MISSING_RECHECK_MS) return
         val names = model.roster.value.bots.map { it.profile.ifEmpty { "default" } }.distinct().sorted()
@@ -259,27 +272,22 @@ class SessionsCenter internal constructor(private val model: AppModel, private v
             gate.withPermit {
                 try {
                     val params = if (name == "default") buildJsonObject { } else buildJsonObject { put("profile", name) }
-                    name to WorkingLedger.rosterCounts(conn.call("subagent.roster", params, 10_000))
+                    val result = conn.call("subagent.roster", params, 10_000)
+                    if (result.asObj()?.get("sessions") is kotlinx.serialization.json.JsonArray)
+                        name to WorkingLedger.rosterCounts(result) else null
                 } catch (e: RpcException) {
                     if (e.code == -32601) unsupported = true
                     null
                 } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { null }
             }
         }
+        if (model.connection !== conn) return
         val next = HashMap(rosterBy.filterKeys { it in names })
         answers.filterNotNull().forEach { (n, m) -> next[n] = m }
-        rosterMissingSince = if (unsupported) System.currentTimeMillis() else 0L
-        rosterBy = if (unsupported) emptyMap() else next
+        rosterMissingSince = if (unsupported && answers.all { it == null }) System.currentTimeMillis() else 0L
+        rosterBy = next
         val merged = WorkingLedger.merge(rosterBy.values)
         if (merged != ledgerWork) { ledgerWork = merged; pushRunning() }
-    }
-
-    /** Turns this app saw end in the last minute: a read that went out before then still names them. */
-    private val ended = java.util.concurrent.ConcurrentHashMap<String, Long>()
-    private fun endedTurns(): Set<String> {
-        val now = System.currentTimeMillis()
-        ended.entries.removeIf { now - it.value > 60_000 }
-        return ended.keys
     }
 
     // ---- Project order, favorites, colours -----------------------------------------------------------------------
@@ -430,13 +438,10 @@ class SessionsCenter internal constructor(private val model: AppModel, private v
         saveOrder(order.copy(colors = if (look.color == null) order.colors - key else order.colors + (key to look.color)))
     }
 
-    /** A project's Notifications for a chat in [cwd] of [profile] (All when the chat isn't known). */
-    fun notifyLevel(cwd: String?, profile: String): ProjectNotify =
-        if (_settings.value.projectNotify.isEmpty()) ProjectNotify.ALL else _settings.value.notify(SessionProjects.key(cwd, profile, _projects.value))
+    fun notifyLevel(row: SessionRow): ProjectNotify =
+        if (_settings.value.projectNotify.isEmpty()) ProjectNotify.ALL else _settings.value.notify(SessionProjects.key(row, _projects.value))
 
-    /** Whether a chat in [cwd] of [profile] belongs to a project marked Coding Project (its PR status is asked). */
-    fun isCoding(cwd: String?, profile: String): Boolean {
-        val key = SessionProjects.key(cwd, profile, _projects.value)
+    fun isCoding(key: String): Boolean {
         return key != SessionProjects.homeKey && _settings.value.coding(key)
     }
 
@@ -698,33 +703,34 @@ class SessionsCenter internal constructor(private val model: AppModel, private v
         return made
     }
 
-    /** Move to Project: `session.workspace.move {cwd: project.root, session_key, profile}`; the row shows it at once. */
+    /** Membership moves never rewrite the session's working directory. */
     suspend fun moveToProject(row: SessionRow, project: SessionProject) {
         val conn = model.connection ?: throw GatewayError("gateway-error", "Not connected")
-        val before = row.cwd
-        model.editSessions { rows -> rows.map { if (it.id == row.id && it.profile == row.profile) it.copy(cwd = project.root) else it } }
-        try {
-            conn.call("session.workspace.move", buildJsonObject {
-                put("cwd", project.root); put("session_key", row.id); put("profile", row.profile)
-            }, 30_000)
-        } catch (e: Exception) {
-            model.editSessions { rows -> rows.map { if (it.id == row.id && it.profile == row.profile) it.copy(cwd = before) else it } }
-            if (e is RpcException && e.code == -32601) throw GatewayError("gateway-error", NO_PROJECTS)
-            throw e
-        }
+        if (project !in _projects.value[row.profile].orEmpty()) throw GatewayError("gateway-error", "Refresh projects and try again.")
+        val moved = project.move(net.sitekings.hermeshq.actions.ConnectionTransport(conn), row)
+        if (model.connection !== conn) return
+        model.editSessions { rows -> rows.map {
+            if (it.id != row.id || it.profile != row.profile) it
+            else if (moved == null) it.copy(projectId = project.id)
+            else it.copy(cwd = moved, projectId = null)
+        } }
     }
 
-    /** New Chat in a project: `session.create` in its folder. Returns the stored id. */
+    /** Create with membership when available. A rejected folderless assignment must not create a Home chat. */
     suspend fun newChatIn(profile: String, project: SessionProject?): String {
         val conn = model.connection ?: throw GatewayError("gateway-error", "Not connected")
         // [project-new-chat-model] The project's own model and reasoning, when chosen.
         val choice = project?.let { _settings.value.newChat(SessionProjects.key(it, profile)).createParams }.orEmpty()
-        val created = conn.call("session.create", buildJsonObject {
+        if (project != null && project !in _projects.value[profile].orEmpty())
+            throw GatewayError("gateway-error", "Refresh projects and try again.")
+        val params = buildJsonObject {
             put("profile", profile); put("follow_profile_config", true)
-            if (project != null) { put("cwd", project.root); put("cwd_explicit", true) }
+            project?.creationFields()?.forEach { (k, v) -> put(k, v) }
             choice.forEach { (k, v) -> put(k, v) }
-        }, 60_000).asObj()
-        return (created?.str("stored_session_id") ?: created?.str("session_key") ?: throw GatewayError("gateway-error", "Couldn't start a new chat."))
+        }
+        val created = conn.call("session.create", params, 60_000).asObj()
+        if (model.connection !== conn) throw GatewayError("gateway-error", "Gateway changed. Refresh the chat list.")
+        return (created?.str("stored_session_id") ?: created?.str("session_key") ?: created?.str("session_id") ?: throw GatewayError("gateway-error", "Couldn't start a new chat."))
             .also { model.trackStartedChat(it, profile) }
     }
 

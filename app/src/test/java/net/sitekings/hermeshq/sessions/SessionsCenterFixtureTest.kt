@@ -118,11 +118,14 @@ class SessionsCenterFixtureTest {
         assertEquals(mapOf("/home/hermes/site" to 4), center.projectOrder.value.colors)
         center.setProjectOrder(listOf("/home/hermes/site", "/home/hermes/app"))
         center.setFavorite("/home/hermes/site", true)
-        assertTrue("order written", pump(10) {
-            hook(url, "/__fixture/state")["rpc"]!!.jsonArray.map { it.jsonObject }.count { it.str("method") == "profiles.configure" } >= 2
-        })
+        // The settings hub can also write Library and Settings during sign-in. Count only Sessions writes.
+        fun sessionWrites() = hook(url, "/__fixture/state")["rpc"]!!.jsonArray.map { it.jsonObject }.filter {
+            it.str("method") == "profiles.configure" &&
+                it["params"]?.jsonObject?.get("ui_meta")?.jsonObject?.containsKey(SessionSyncedProjects.metaKey) == true
+        }
+        assertTrue("order written", pump(10) { sessionWrites().size >= 2 })
         assertTrue("write settled", pump(10) { !center.pushingOrder })
-        val written = hook(url, "/__fixture/state")["rpc"]!!.jsonArray.map { it.jsonObject }.filter { it.str("method") == "profiles.configure" }
+        val written = sessionWrites()
         assertEquals(2, written.size)                                                    // one write for the run of changes
         val sent = written.last()["params"]!!.jsonObject["ui_meta"]!!.jsonObject[SessionSyncedProjects.metaKey]!!.jsonObject
         assertEquals("Android", sent.str("by"))

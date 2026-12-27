@@ -183,7 +183,7 @@ class SessionWordsTest {
             }
         }
         val p = SessionProject.decodeTree(tree)
-        assertEquals(listOf("w", "r"), p.map { it.id })
+        assertEquals(listOf("w", "r", "x"), p.map { it.id })
         assertEquals(3, p[0].sessionCount)
         assertEquals("/src/repo", p[1].root); assertEquals(listOf("/src/repo", "/src/repo/lane"), p[1].paths)
         assertEquals("r", SessionProject.owner("/src/repo/lane/a", p))
