@@ -8,6 +8,8 @@ version section, then run `tools/publish-update.sh`.
 
 ## [Unreleased]
 
+## [0.4.30] - 2026-12-27
+
 ### Added
 
 - In Settings → Chat, turn on Suggest Next Message to see an optional follow-up from Hermes. Tap it or press Tab or Right Arrow to edit it before sending. Suggestions start off.
