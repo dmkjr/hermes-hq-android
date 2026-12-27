@@ -186,27 +186,93 @@ data class InboxItem(
     companion object {
         fun from(json: JsonElement?): InboxItem? {
             val o = json as? JsonObject ?: return null
-            val sid = o["session_id"].pgString()?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            val sid = o["session_id"].jsonString()?.takeIf {
+                it.isNotBlank() && it == it.trim() && it.length <= 256 && it.none { c -> c < ' ' }
+            } ?: return null
+            val owner = o["profile"].jsonString() ?: o["profile_name"].jsonString()
             val jobId = o["job_id"].pgString()?.trim()?.takeIf { it.isNotEmpty() }
-            return InboxItem(
-                sessionId = sid, jobId = jobId,
-                jobName = o["job_name"].pgString()?.trim()?.takeIf { it.isNotEmpty() } ?: jobId?.let(JobWords::titleCase) ?: "Scheduled Job",
-                deliveredAt = o["delivered_at"].pgSeconds(),
-                preview = o["preview"].pgString()?.trim().orEmpty(),
-                unread = o["unread"].jsonBool() ?: false,
-                running = o["running"].jsonBool() ?: false,
-                profile = o["profile"].pgString()?.trim()?.takeIf { it.isNotEmpty() },
-            )
+            val at = o["delivered_at"].jsonDouble()?.takeIf { it.isFinite() && it >= 0 } ?: return null
+            val preview = DeliveryPreview.visible(o) ?: return null
+            val name = o["job_name"].jsonString()?.trim()?.takeIf { it.isNotEmpty() }
+                ?: jobId?.let(JobWords::titleCase) ?: "Scheduled Job"
+            return InboxItem(sid, jobId, net.sitekings.hermeshq.notify.NotificationText.preview(name, 160),
+                at, preview, o["unread"].jsonBool() == true, o["running"].jsonBool() == true, owner)
         }
+    }
+}
+
+private object DeliveryPreview {
+    private val privateTag = Regex("""<(/?)(think|thinking|reasoning|thought|reasoning_scratchpad|scratchpad|analysis)>""", RegexOption.IGNORE_CASE)
+
+    private fun publicText(text: String): String {
+        val stack = mutableListOf<String>()
+        return buildString {
+            var last = 0
+            for (tag in privateTag.findAll(text)) {
+                if (stack.isEmpty()) append(text, last, tag.range.first)
+                val name = tag.groupValues[2].lowercase()
+                if (tag.groupValues[1].isEmpty()) stack.add(name)
+                else if (stack.lastOrNull() == name) stack.removeAt(stack.lastIndex)
+                last = tag.range.last + 1
+            }
+            if (stack.isEmpty()) append(text, last, text.length)
+        }.trim()
+    }
+
+    fun visible(row: JsonObject): String? {
+        val kind = row["display_kind"].jsonString()
+        if (kind == "failed_turn" || kind == "content_refused") return "This job could not deliver a result."
+        val meta = row["display_metadata"] as? JsonObject
+        if (kind in listOf("hidden", "internal", "auto_continue") || meta?.get("model_only").jsonBool() == true ||
+            row["model_only"].jsonBool() == true || row["modelOnly"].jsonBool() == true ||
+            (row["__openclaw"] as? JsonObject)?.get("silentTurnActivity").jsonBool() == true ||
+            row["channel"].jsonString() == "analysis" || row["phase"].jsonString()?.trim().equals("analysis", true)) return null
+        val raw = row["preview"].jsonString().orEmpty()
+        val text = publicText(raw)
+        val quiet = net.sitekings.hermeshq.voice.SilentWords.isSilent(text) ||
+            text.uppercase() in setOf("HEARTBEAT_OK", "[HEARTBEAT_OK]")
+        if (quiet || text.isEmpty() && raw.isNotBlank()) return if (row["running"].jsonBool() == true) "" else null
+        return net.sitekings.hermeshq.notify.NotificationText.preview(text, 500)
     }
 }
 
 data class InboxPage(val items: List<InboxItem>, val unreadCount: Int) {
     companion object {
-        fun read(json: JsonElement?): InboxPage {
+        fun read(json: JsonElement?, profile: String? = null): InboxPage {
             val o = json as? JsonObject
-            val items = (o?.get("items") as? JsonArray)?.mapNotNull(InboxItem::from).orEmpty()
-            return InboxPage(items, o?.get("unread_count").jsonInt() ?: items.count { it.unread })
+            val deliveries = linkedMapOf<String, InboxItem>()
+            val ambiguous = mutableSetOf<String>()
+            var listedUnread = 0
+            for (raw in (o?.get("items") as? JsonArray).orEmpty()) {
+                val row = raw as? JsonObject ?: continue
+                if (row["unread"].jsonBool() == true) listedUnread++
+                if (profile != null && listOf("profile", "profile_name").any { field ->
+                    val value = row[field]
+                    value != null && value !is kotlinx.serialization.json.JsonNull && value.jsonString() != profile
+                }) continue
+                val id = row["session_id"].jsonString() ?: continue
+                val previous = deliveries[id]
+                if (previous != null) {
+                    if (previous.jobId != row["job_id"].pgString()?.trim()?.ifEmpty { null } ||
+                        profile == null && previous.profile != (row["profile"].jsonString() ?: row["profile_name"].jsonString())) ambiguous.add(id)
+                    val at = row["delivered_at"].jsonDouble() ?: continue
+                    if (previous.deliveredAt!! > at || previous.deliveredAt == at && !previous.running && row["running"].jsonBool() == true) continue
+                }
+                val item = InboxItem.from(row)
+                if (item == null) deliveries.remove(id) else deliveries[id] = item.copy(profile = profile ?: item.profile)
+            }
+            ambiguous.forEach(deliveries::remove)
+            val older = ((o?.get("unread_count").jsonInt() ?: 0).coerceAtLeast(0) - listedUnread).coerceAtLeast(0)
+            return InboxPage(deliveries.values.toList(), older + deliveries.values.count { it.unread })
+        }
+
+        internal fun receipt(json: JsonElement, sessionId: String, read: Boolean, profile: String?): Boolean {
+            val r = json as? JsonObject
+            if (r == null || r["session_id"].jsonString() != sessionId || r["unread"].jsonBool() != !read ||
+                (profile != null && listOf("profile", "profile_name").any { it in r && r[it].jsonString() != profile })) {
+                throw IllegalStateException("The gateway did not confirm the change.")
+            }
+            return !read
         }
     }
 }
@@ -218,7 +284,7 @@ data class InboxPage(val items: List<InboxItem>, val unreadCount: Int) {
 class CronInboxApi(private val conn: GatewayConnection) {
     /** null when the gateway has no Cron Inbox. */
     suspend fun list(profile: String?): InboxPage? = try {
-        InboxPage.read(conn.call("inbox.list", buildJsonObject { put("limit", 200); profile?.let { put("profile", it) } }))
+        InboxPage.read(conn.call("inbox.list", buildJsonObject { put("limit", 200); profile?.let { put("profile", it) } }), profile)
     } catch (e: RpcException) {
         if (e.code == -32601) null else throw e
     }
@@ -226,6 +292,6 @@ class CronInboxApi(private val conn: GatewayConnection) {
     /** Marks one delivery read or unread; the answer's `unread`. */
     suspend fun setRead(sessionId: String, read: Boolean, profile: String?): Boolean {
         val r = conn.call("inbox.read", buildJsonObject { put("session_id", sessionId); put("read", read); profile?.let { put("profile", it) } })
-        return (r as? JsonObject)?.get("unread").jsonBool() ?: !read
+        return InboxPage.receipt(r, sessionId, read, profile)
     }
 }

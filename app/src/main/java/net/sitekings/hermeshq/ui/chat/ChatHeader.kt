@@ -311,9 +311,12 @@ fun PromptsSheet(draft: String, onInsert: (String) -> Unit, onDismiss: () -> Uni
 
 /** Chats with <bot>: the bot's chats from the Sessions list, newest first; a tap opens one. */
 @Composable
-fun BotChatsSheet(model: AppModel, profile: String, botName: String, currentId: String, onOpen: (id: String, title: String) -> Unit, onDismiss: () -> Unit) {
+fun BotChatsSheet(model: AppModel, profile: String, botName: String, currentId: String, onOpen: (id: String, title: String) -> Unit, query: String = "", onDismiss: () -> Unit) {
     val sessions by model.sessions.collectAsState()
-    val rows = sessions.rows.filter { it.profile == profile && !it.archived && !it.isBackgroundRun }.sortedByDescending { it.sortTime }
+    val rows = sessions.rows.filter {
+        it.profile == profile && !it.archived && !it.isBackgroundRun &&
+            (query.isBlank() || it.id == query || it.displayTitle.contains(query, ignoreCase = true))
+    }.sortedByDescending { it.sortTime }
     PlainSheet("Chats with $botName", onDismiss) {
         LazyColumn(Modifier.fillMaxWidth().heightIn(min = 200.dp, max = 600.dp)) {
             if (rows.isEmpty()) item { Text(if (sessions.loading) "Loading…" else "No other chats yet.", style = HQType.subheadline, color = HQColors.label2, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(32.dp)) }

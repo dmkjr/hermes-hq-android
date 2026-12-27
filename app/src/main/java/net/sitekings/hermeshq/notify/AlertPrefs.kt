@@ -15,6 +15,12 @@ class AlertPrefs(context: Context) {
     fun setKeepConnected(on: Boolean) { prefs.edit().putBoolean(KEEP, on).apply(); _keepConnected.value = on }
     fun setPreviews(on: Boolean) { prefs.edit().putBoolean(PREVIEWS, on).apply(); _previews.value = on }
 
+    fun inboxEnabled(account: String, profile: String) = prefs.getBoolean("inbox|" + scoped(account, profile), false)
+
+    fun setInboxEnabled(account: String, profile: String, enabled: Boolean) {
+        prefs.edit().putBoolean("inbox|" + scoped(account, profile), enabled).apply()
+    }
+
     private val _muted = MutableStateFlow(readMutes())
     /**
      * Bots muted on this device, each gateway's apart ([all-gateways]: "default" muted on one gateway is not muted on

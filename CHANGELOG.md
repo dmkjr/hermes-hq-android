@@ -8,6 +8,13 @@ version section, then run `tools/publish-update.sh`.
 
 ## [Unreleased]
 
+### Added
+
+- Open Inbox from More or Jobs to filter scheduled deliveries, mark them read or unread, and opt into alerts for a connected bot.
+- Use `/resume`, `/switch` or `/sessions` to find a chat, `/fork` to branch, and `/steer` to guide a running turn. Chat edits respect gateway revision checks.
+- Save a transcript as JSON, Markdown or HTML with `/save`. Add `--redact` to request redaction from the gateway.
+- Alt+Enter continues a list in the composer. Routine scheduled bot reports can stay quiet when recent history confirms there is no question or other unread activity.
+
 ### Fixed
 
 - Sessions respects saved project membership across profiles, including projects without folders. Moving a chat to a membership-based project keeps its working directory.

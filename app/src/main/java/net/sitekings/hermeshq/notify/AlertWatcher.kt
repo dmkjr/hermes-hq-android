@@ -7,6 +7,11 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.CancellationException
+import net.sitekings.hermeshq.pages.jobs.CronInboxApi
+import net.sitekings.hermeshq.net.GatewayConnection
 import net.sitekings.hermeshq.AppModel
 import net.sitekings.hermeshq.chat.Ask
 import net.sitekings.hermeshq.model.BOT_CHAT_TITLE
@@ -24,6 +29,36 @@ class AlertWatcher(private val model: AppModel, private val notifier: Notifier, 
 
     @OptIn(ExperimentalCoroutinesApi::class)
     fun start(scope: CoroutineScope) {
+        scope.launch {
+            while (isActive) {
+                delay(30_000)
+                val connection = model.connection ?: continue
+                if (model.foreground || !prefs.keepConnected.value || !notifier.allowed ||
+                    connection.link.value != GatewayConnection.Link.Ready) continue
+                val gateway = connection.http.account.key
+                val api = CronInboxApi(connection)
+                for (bot in model.roster.value.bots) {
+                    val profile = bot.profile
+                    if (bot.meta.hidden || !prefs.inboxEnabled(gateway, profile)) continue
+                    val page = try {
+                        api.list(profile)
+                    } catch (e: Exception) {
+                        if (e is CancellationException) throw e
+                        continue // Retry on the next connected poll, preserving the last successful baseline.
+                    } ?: continue
+                    if (connection !== model.connection || model.foreground) break
+                    val fresh = inboxBaseline.observe(profile, page.items)
+                    if (!prefs.inboxEnabled(gateway, profile) || prefs.isMuted(gateway, profile) ||
+                        model.roster.value.bots.none { it.profile == profile && !it.meta.hidden }) continue
+                    for (item in fresh) {
+                        val target = ChatTarget(item.sessionId, profile, item.jobName, gateway)
+                        val copy = NotificationText.notification("message.complete", NotificationWho(bot.name, item.jobName),
+                            item.preview, previews = prefs.previews.value)
+                        notifier.post(copy, target, needsYou = false)
+                    }
+                }
+            }
+        }
         scope.launch {
             model.sessions.collectLatest { st ->
                 if (st.loading && st.rows.isEmpty()) return@collectLatest
@@ -65,7 +100,9 @@ class AlertWatcher(private val model: AppModel, private val notifier: Notifier, 
         model.sessionsCenter(notifier.context).notifyLevel(row) != net.sitekings.hermeshq.sessions.ProjectNotify.ALL
     }.getOrDefault(false)
 
-    fun reset() { seenReplies.clear(); seenAsks.clear() }
+    private val inboxBaseline = InboxBaseline()
+
+    fun reset() { seenReplies.clear(); seenAsks.clear(); inboxBaseline.clear() }
 
     private fun viewing(key: String) = model.foreground && model.openChatKey == key
 
@@ -105,5 +142,19 @@ class AlertWatcher(private val model: AppModel, private val notifier: Notifier, 
             is Ask.Value -> notifier.post(
                 NotificationText.notification("input", who, a.title, previews = previews), target, needsYou = true)
         }
+    }
+}
+
+
+/** Record the first page silently. A later read/unread toggle is not a new delivery. */
+internal class InboxBaseline {
+    private val byProfile = mutableMapOf<String, Set<String>>()
+
+    fun clear() = byProfile.clear()
+
+    fun observe(profile: String, items: List<net.sitekings.hermeshq.pages.jobs.InboxItem>): List<net.sitekings.hermeshq.pages.jobs.InboxItem> {
+        val complete = items.filterNot { it.running }
+        val seen = byProfile.put(profile, complete.mapTo(mutableSetOf()) { it.sessionId }) ?: return emptyList()
+        return complete.filter { it.unread && it.sessionId !in seen }
     }
 }

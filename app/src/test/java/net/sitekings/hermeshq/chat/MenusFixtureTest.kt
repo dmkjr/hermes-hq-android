@@ -104,6 +104,14 @@ class MenusFixtureTest {
             assertTrue(files.any { it.name == "README.md" })
             ws.changes("/fixture")
 
+            chat.runSlash("/resume trip")
+            assertEquals(ChatSession.ScreenAsk.Chats("trip"), chat.state.value.screenAsk)
+            chat.consumeScreenAsk()
+            chat.runSlash("/fork")
+            val child = withTimeout(20_000) { chat.state.first { it.screenAsk is ChatSession.ScreenAsk.OpenBranch } }
+            assertNotEquals(trip, (child.screenAsk as ChatSession.ScreenAsk.OpenBranch).id)
+            chat.consumeScreenAsk()
+
             // Branch in New Chat: a new stored chat.
             val branched = chat.branch(null)
             assertTrue(branched.isNotBlank())

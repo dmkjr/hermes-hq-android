@@ -11,11 +11,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -25,12 +28,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.time.Duration
+import java.time.Instant
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import net.sitekings.hermeshq.AppModel
 import net.sitekings.hermeshq.model.Bot
+import net.sitekings.hermeshq.settings.ActionRow
 import net.sitekings.hermeshq.settings.ChoiceDialog
 import net.sitekings.hermeshq.settings.FailureAlert
 import net.sitekings.hermeshq.settings.FailureCard
@@ -42,11 +52,10 @@ import net.sitekings.hermeshq.settings.SectionFooter
 import net.sitekings.hermeshq.settings.SettingsGroup
 import net.sitekings.hermeshq.settings.SettingsPage
 import net.sitekings.hermeshq.settings.SheetPage
+import net.sitekings.hermeshq.settings.SwitchRow
 import net.sitekings.hermeshq.ui.kit.HQColors
 import net.sitekings.hermeshq.ui.kit.HQSegments
 import net.sitekings.hermeshq.ui.kit.HQType
-import java.time.Duration
-import java.time.Instant
 
 /**
  * A new job from a blueprint (upstream "Start from" in JobEditorSheet, docs/spec/3x-jobs.md §6.6): the bot, each field
@@ -148,33 +157,82 @@ internal fun inboxAge(at: Double?, now: Instant = Instant.now()): String {
     }
 }
 
-/**
- * The Cron Inbox (upstream CronInboxViewController, `inbox.list` / `inbox.read`): scheduled job deliveries, All or
- * Unread, a dot on the unread. Opening one marks it read and opens its chat; a long press marks it read or unread.
- */
+/** The More entry and the Jobs shortcut use the same profile-scoped delivery list. */
 @Composable
-internal fun CronInboxScreen(api: CronInboxApi, profile: String?, onBack: () -> Unit, onOpen: (InboxItem) -> Unit) {
-    val scope = rememberCoroutineScope()
+internal fun InboxScreen(model: AppModel, onBack: () -> Unit, onJobs: (String) -> Unit, openChat: (String, String, String) -> Unit) {
+    val connection = model.connection ?: return
+    val api = remember(connection) { CronInboxApi(connection) }
+    val roster by model.roster.collectAsState()
+    var chosen by remember(connection) { mutableStateOf<String?>(null) }
+    val profile = chosen ?: roster.bots.firstOrNull { it.profile == "default" }?.profile
+        ?: roster.bots.firstOrNull { !it.meta.hidden }?.profile ?: "default"
+    CronInboxScreen(model, api, profile, onBack,
+        onPick = { chosen = it }, onJobs = { onJobs(profile) },
+        onOpen = { openChat(it.sessionId, profile, it.jobName) })
+}
+
+@Composable
+internal fun CronInboxScreen(
+    model: AppModel, api: CronInboxApi, profile: String, onBack: () -> Unit,
+    onPick: ((String) -> Unit)? = null, onJobs: (() -> Unit)? = null, onOpen: (InboxItem) -> Unit,
+) {
+    val account = model.connection?.http?.account?.key ?: return
+    key(api, profile, account) {
+        InboxContent(model, api, account, profile, onBack, onPick, onJobs, onOpen)
+    }
+}
+
+@Composable
+private fun InboxContent(
+    model: AppModel, api: CronInboxApi, account: String, profile: String, onBack: () -> Unit,
+    onPick: ((String) -> Unit)?, onJobs: (() -> Unit)?, onOpen: (InboxItem) -> Unit,
+) {
+    val roster by model.roster.collectAsState()
+    val bots = roster.bots.filter { !it.meta.hidden }
+    val prefs = model.alertPrefs
+    val view = LocalView.current
+    var alerts by remember { mutableStateOf(prefs.inboxEnabled(account, profile)) }
+    var picking by remember { mutableStateOf(false) }
     var page by remember { mutableStateOf<InboxPage?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var unreadOnly by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableIntStateOf(0) }
-    LaunchedEffect(api, reload) {
-        try { page = api.list(profile) ?: InboxPage(emptyList(), 0); error = null } catch (e: Exception) {
-            if (e is CancellationException) throw e
-            error = JobsApi.reason(e)
+    var busy by remember { mutableStateOf(false) }
+    androidx.compose.runtime.DisposableEffect(view) {
+        val observer = view.viewTreeObserver
+        val listener = android.view.ViewTreeObserver.OnWindowFocusChangeListener { if (it) reload++ }
+        observer.addOnWindowFocusChangeListener(listener)
+        onDispose { if (observer.isAlive) observer.removeOnWindowFocusChangeListener(listener) }
+    }
+    LaunchedEffect(reload, busy) {
+        if (busy) return@LaunchedEffect
+        while (isActive) {
+            if (model.foreground) {
+                try {
+                    page = api.list(profile)
+                    error = if (page == null) "This gateway doesn’t support Inbox." else null
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    error = JobsApi.reason(e)
+                }
+            }
+            delay(30_000)
         }
     }
 
     fun setRead(item: InboxItem, read: Boolean) {
-        val before = page ?: return
-        page = before.copy(items = before.items.map { if (it.sessionId == item.sessionId) it.copy(unread = !read) else it },
-            unreadCount = (before.unreadCount + if (read && item.unread) -1 else if (!read && !item.unread) 1 else 0).coerceAtLeast(0))
-        scope.launch {
-            try { api.setRead(item.sessionId, read, profile) } catch (e: Exception) {
+        if (busy) return
+        busy = true
+        // The chat replaces this composition immediately. Keep its receipt on the original connection.
+        model.scope.launch {
+            try {
+                api.setRead(item.sessionId, read, profile)
+            } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                page = before; failure = JobsApi.reason(e)
+                failure = JobsApi.reason(e)
+            } finally {
+                busy = false
             }
         }
     }
@@ -182,25 +240,43 @@ internal fun CronInboxScreen(api: CronInboxApi, profile: String?, onBack: () -> 
     val p = page
     SettingsPage("Inbox", onBack) {
         item {
-            HQSegments(listOf("All", if ((p?.unreadCount ?: 0) > 0) "Unread (${p!!.unreadCount})" else "Unread"), if (unreadOnly) 1 else 0, { unreadOnly = it == 1 },
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp))
-        }
-        val shown = p?.items?.filter { !unreadOnly || it.unread }
-        when {
-            p == null && error != null -> item { FailureCard("Couldn’t Load Inbox. $error", onRetry = { error = null; reload++ }) }
-            p == null -> item { LoadingRow() }
-            shown.isNullOrEmpty() -> item {
-                SettingsGroup(footer = if (unreadOnly) "You have no unread scheduled job deliveries." else "Scheduled jobs delivering to Inbox will appear here.") {
-                    Text(if (unreadOnly) "All Caught Up" else "No Inbox Deliveries Yet", style = HQType.headline, color = HQColors.label, modifier = Modifier.padding(16.dp))
+            SettingsGroup {
+                if (onPick != null && bots.size > 1) NavRow("Bot", bots.firstOrNull { it.profile == profile }?.name ?: profile) { picking = true }
+                if (onJobs != null) NavRow("Manage Jobs", onClick = onJobs)
+                ActionRow("Refresh", enabled = !busy) { reload++ }
+                if (p != null) SwitchRow("Inbox notifications", alerts, help = "New results while HQ is connected in the background. Bot mutes apply.") {
+                    prefs.setInboxEnabled(account, profile, it)
+                    alerts = it
                 }
             }
-            else -> item {
-                SettingsGroup(footer = "Touch and hold a delivery to mark it read or unread.") {
-                    shown.forEach { item -> InboxRow(item, onOpen = { if (item.unread) setRead(item, true); onOpen(item) }, onToggle = { setRead(item, item.unread) }) }
-                }
+        }
+        if (error != null) item { FailureCard("Couldn’t Load Inbox. $error", onRetry = { error = null; reload++ }) }
+        if (p == null) {
+            if (error == null) item { LoadingRow() }
+            return@SettingsPage
+        }
+        item {
+            HQSegments(listOf("All deliveries", "Unread (${p.unreadCount})"), if (unreadOnly) 1 else 0, { unreadOnly = it == 1 },
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp))
+        }
+        val shown = p.items.filter { !unreadOnly || it.unread }
+        if (shown.isEmpty()) item {
+            SettingsGroup(footer = if (unreadOnly) "You have no unread scheduled job deliveries." else "Scheduled jobs delivering to Inbox will appear here.") {
+                Text(if (unreadOnly) "All Caught Up" else "No Inbox Deliveries Yet", style = HQType.headline, color = HQColors.label, modifier = Modifier.padding(16.dp))
+            }
+        }
+        items(shown, key = { it.sessionId }) { item ->
+            SettingsGroup {
+                InboxRow(item, onOpen = {
+                    if (item.unread) setRead(item, true)
+                    onOpen(item)
+                }, onToggle = { setRead(item, item.unread) })
+                ActionRow(if (item.unread) "Mark read" else "Mark unread", enabled = !busy) { setRead(item, item.unread) }
             }
         }
     }
+    if (picking) ChoiceDialog("Bot", bots.map { it.profile to it.name }, profile,
+        onPick = { onPick?.invoke(it); picking = false }, onDismiss = { picking = false })
     failure?.let { FailureAlert("Couldn’t Change It", it, null) { failure = null } }
 }
 

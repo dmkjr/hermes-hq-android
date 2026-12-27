@@ -87,14 +87,14 @@ object SlashCatalog {
         Spec("/bg", "Run a prompt in a background session", listOf("/background"), Surface.Action("background"), argumentMode = "text"),
         Spec("/pet", surface = Surface.Action("pet"), argumentMode = "options"),
         Spec("/hatch", aliases = listOf("/generate-pet"), surface = Surface.Action("hatch")),
-        Spec("/save", "Save the current transcript to JSON", surface = Surface.Rpc("session.save")),
+        Spec("/save", "Export transcript: [md|html|json] [filename] [redact]", surface = Surface.Action("save"), argumentMode = "mixed"),
         Spec("/status", "Show current session status", surface = Surface.Rpc("session.status")),
     )
     private val specByName = localSpecs.associateBy { it.name }
     private val aliasToCanonical = localSpecs.flatMap { s -> s.aliases.map { it to s.name } }.toMap()
 
     val nativeUnsupported = setOf(
-        "branch", "fork", "resume", "sessions", "switch", "profile", "skin", "wake", "handoff", "browser", "journey", "learning",
+        "profile", "skin", "wake", "handoff", "browser", "journey", "learning",
         "memory-graph", "pet", "hatch", "generate-pet",
     )
     val phoneHidden = setOf("timestamps", "ts", "focus", "egress", "codex-runtime", "codex_runtime", "debug", "worktree")

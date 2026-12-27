@@ -1,5 +1,7 @@
 package net.sitekings.hermeshq.ui.chat
 
+import android.content.ClipDescription
+import android.content.ClipboardManager
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +15,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material3.Icon
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -40,6 +43,8 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.withKeyDown
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
@@ -54,6 +59,7 @@ import net.sitekings.hermeshq.net.GatewayConnection
 import net.sitekings.hermeshq.net.GatewayHttp
 import net.sitekings.hermeshq.settings.ComposerStyle
 import net.sitekings.hermeshq.ui.HermesTheme
+import net.sitekings.hermeshq.ui.menus.ActionUi
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -194,6 +200,56 @@ class ComposerParityTest {
         entry().performImeAction()
         rule.runOnIdle {
             assertEquals(2, saves)
+            assertTrue(sent.isEmpty())
+        }
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun altEnterContinuesChecklistThenEndsItWithoutSending() {
+        show()
+        entry().performClick()
+        val line = "  9) [X] 🚀"
+        rule.runOnIdle { draft.set(line) }
+        entry().performKeyInput { withKeyDown(Key.AltLeft) { pressKey(Key.Enter) } }
+        rule.runOnIdle {
+            assertEquals("$line\n  10) [ ] ", draft.text)
+            assertEquals(TextRange(draft.text.length), draft.field.selection)
+        }
+        entry().performKeyInput { withKeyDown(Key.AltLeft) { pressKey(Key.Enter) } }
+        rule.runOnIdle {
+            assertEquals("$line\n", draft.text)
+            assertTrue(sent.isEmpty())
+        }
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun enterWithSendingOffReplacesReversedSelectionAndKeepsFollowingText() {
+        show(sendOnEnter = false)
+        entry().performClick()
+        rule.runOnIdle { draft.field = TextFieldValue("- 🚀 and eggs", TextRange(9, 4)) }
+        entry().performKeyInput { pressKey(Key.Enter) }
+        rule.runOnIdle {
+            assertEquals("- 🚀\n- eggs", draft.text)
+            assertEquals(TextRange(7), draft.field.selection)
+            assertTrue(sent.isEmpty())
+        }
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun copiedSubjectPastesAsPlainTextWithLiteralEscapesAndLineBreaks() {
+        show()
+        entry().performClick()
+        val text = "Subject: Sample update\n\n- Progress — 50% complete. Keep %20 literal.\n"
+        rule.runOnIdle {
+            ActionUi(scope, SnackbarHostState(), rule.activity).copy(text)
+            val clip = checkNotNull(rule.activity.getSystemService(ClipboardManager::class.java).primaryClip)
+            assertEquals(1, clip.description.mimeTypeCount)
+            assertEquals(ClipDescription.MIMETYPE_TEXT_PLAIN, clip.description.getMimeType(0))
+            assertEquals(text, clip.getItemAt(0).text.toString())
+        }
+        entry().performSemanticsAction(SemanticsActions.PasteText) { assertTrue(it()) }
+        rule.runOnIdle {
+            assertEquals(text, draft.text)
             assertTrue(sent.isEmpty())
         }
     }

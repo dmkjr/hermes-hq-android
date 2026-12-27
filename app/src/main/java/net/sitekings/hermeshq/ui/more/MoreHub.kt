@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Inbox
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -101,6 +102,8 @@ fun hubSections(model: AppModel, toolRows: List<String>, st: MoreState.State, st
                 net.sitekings.hermeshq.pages.ToolTabs.ARTIFACTS -> add(HubRow("artifacts", "Artifacts", g("photo.on.rectangle"), c(0xFFFF375F), "artifacts", keywords = listOf("files", "images", "links")))
             }
         }
+        add(HubRow("inbox", "Inbox", Icons.Filled.Inbox, c(0xFF007AFF), "inbox",
+            keywords = listOf("jobs", "deliveries", "results", "unread", "scheduled")))
         add(HubRow("pinned", "Tiles", g("rectangle.3.group.fill"), c(0xFFFF8A00), "pinned", keywords = listOf("tiles", "pinned", "dashboard", "widgets", "pins")))
     }
     val files = buildList {

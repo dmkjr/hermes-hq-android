@@ -279,9 +279,16 @@ fun ChatScreen(
         kotlinx.coroutines.delay(400)
         drafts.write(chat.draftKey, composer.text)
     }
+    TranscriptSaver(chat, state.screenAsk as? ChatSession.ScreenAsk.Export)
     LaunchedEffect(state.screenAsk) {
         when (val a = state.screenAsk ?: return@LaunchedEffect) {
+            is ChatSession.ScreenAsk.Export -> return@LaunchedEffect // consumed when the document picker returns
             is ChatSession.ScreenAsk.Models -> { sheets.modelsQuery = a.query; sheets.models = true }
+            is ChatSession.ScreenAsk.Chats -> {
+                sheets.chatQuery = a.query
+                sheets.botChats = true
+            }
+            is ChatSession.ScreenAsk.OpenBranch -> onOpenChat(a.id, a.title)
             ChatSession.ScreenAsk.Commands -> sheets.commands = true
             is ChatSession.ScreenAsk.NewChat -> model?.botFor(chat.profile)?.let { bot ->
                 runCatching { model.newChat(bot) }.onSuccess { id ->
@@ -562,7 +569,7 @@ fun ChatScreen(
     cards.travelPage?.let { page -> CompositionLocalProvider(net.sitekings.hermeshq.ui.chat.cards.LocalCards provides cards) { net.sitekings.hermeshq.ui.chat.cards.TravelPageSheet(page) { cards.travelPage = null } } }
     if (sheets.threads) net.sitekings.hermeshq.ui.chat.ThreadsSheet(threads, onOpen = { t -> sheets.threads = false; onOpenChat(t.storedId, net.sitekings.hermeshq.chat.ThreadRules.name(t)) }) { sheets.threads = false }
     if (sheets.prompts) PromptsSheet(composer.text, onInsert = { sheets.insert = it }) { sheets.prompts = false }
-    if (sheets.botChats && model != null) BotChatsSheet(model, chat.profile, botName, chat.storedId, onOpen = onOpenChat) { sheets.botChats = false }
+    if (sheets.botChats && model != null) BotChatsSheet(model, chat.profile, botName, chat.storedId, onOpen = onOpenChat, query = sheets.chatQuery) { sheets.botChats = false; sheets.chatQuery = "" }
     // The full Bot Info (model, instructions, skills, organize), the same page as Bots › Bot Info.
     if (sheets.botInfo && model != null) net.sitekings.hermeshq.settings.bots.BotInfoSheet(model, chat.profile) { sheets.botInfo = false }
     sheets.workspace?.let { kind -> WorkspaceSheet(chat, remember(chat) { chat.workspace() }, kind) { sheets.workspace = null } }

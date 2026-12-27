@@ -130,7 +130,7 @@ fun JobsScreen(model: AppModel, openChat: (storedId: String, profile: String, ti
     val casing = remember(state.jobs) { JobWords.knownWordCasing(state.jobs.map(JobWords::jobTitle)) }
     val titleOf = { job: CronJob -> JobWords.humanJobTitle(JobWords.jobTitle(job), casing) }
     val pageProfile = state.scope.takeIf { it != "all" } ?: bots.firstOrNull()?.profile ?: "default"
-    val inboxProfile = state.scope.takeIf { it != "all" }
+    val inboxProfile = pageProfile
     val blueprints by store.blueprints.collectAsState()
     LaunchedEffect(store, pageProfile) { store.loadBlueprints(pageProfile) }
     LaunchedEffect(store, inboxProfile, stack.size) { if (stack.isEmpty()) store.loadInbox(inboxProfile) }
@@ -180,8 +180,8 @@ fun JobsScreen(model: AppModel, openChat: (storedId: String, profile: String, ti
                 else BlueprintJobScreen(store, blueprint, bots, pageProfile, onDirty = { editorDirty.value = it }, onClose = ::back,
                     onCreated = { editorDirty.value = false; pop() })
             }
-            JobsRoute.Inbox -> CronInboxScreen(store.inbox, inboxProfile, onBack = ::back,
-                onOpen = { item -> openChat(item.sessionId, item.profile ?: inboxProfile ?: "default", item.jobName) })
+            JobsRoute.Inbox -> CronInboxScreen(model, store.inbox, inboxProfile, onBack = ::back,
+                onOpen = { item -> openChat(item.sessionId, inboxProfile, item.jobName) })
         }
     }
     JobActionDialogs(actions, titleOf, state.jobs, onDeleted = { key -> stack.removeAll { (it as? JobsRoute.Detail)?.key == key } })

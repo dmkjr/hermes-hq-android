@@ -66,6 +66,8 @@ class RpcSocket(
     /** [authority] session → its latest turn (`execution_generation`). */
     private val generations = java.util.concurrent.ConcurrentHashMap<String, Int>()
 
+    internal fun generation(session: String): Int? = generations[session]?.takeIf { it > 0 }
+
     private fun noteGeneration(session: String, generation: Int, snapshot: Boolean = false) {
         if (session.isEmpty()) return
         if (generations.size > 256) generations.clear()

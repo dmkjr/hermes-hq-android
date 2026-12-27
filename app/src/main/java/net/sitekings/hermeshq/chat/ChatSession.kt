@@ -90,6 +90,11 @@ class ChatSession(
     sealed class ScreenAsk {
         data class Models(val query: String?) : ScreenAsk()
         data object Commands : ScreenAsk()
+        data class Chats(val query: String) : ScreenAsk()
+        data class OpenBranch(val id: String, val title: String) : ScreenAsk()
+        class Export(val file: TranscriptFile) : ScreenAsk() {
+            val id = java.util.UUID.randomUUID().toString()
+        }
         data class NewChat(val words: String) : ScreenAsk()
     }
 
@@ -1521,7 +1526,37 @@ class ChatSession(
 
     private fun removeSlashRow(id: String) = setMessages(messages.filter { it.id != id })
 
-    private val compression = CompressMutation()
+    private val mutations = ChatMutation()
+    private var branching = false
+
+    /** Never rebind an in-flight correction to the next turn or send it twice after an ambiguous reply. */
+    private fun steerCommand(text: String, shown: String) {
+        if (text.isBlank()) { appendSlashRow(shown, "Use /steer TEXT to guide the current reply."); return }
+        if (!busy) { send(text, mode = SendMode.QUEUE); return }
+        val rid = runtimeId
+        val epoch = conn.socketEpoch
+        val generation = rid?.let { conn.activeGeneration(it, epoch) }
+        if (rid == null || generation == null || !turnLive || interrupted || serverQueueHeld || parked) {
+            appendSlashRow(shown, "Couldn’t identify the running reply. Your update wasn’t sent.")
+            _state.value = _state.value.copy(draftReturn = "$shown $text")
+            return
+        }
+        val id = "user-steer-" + java.util.UUID.randomUUID()
+        sealLive()
+        setMessages(messages + ChatMessage(id, Role.USER, listOf(Part.Text(text, now())), now()))
+        scope.launch {
+            val confirmed = try {
+                val result = conn.call("session.steer", buildJsonObject {
+                    put("session_id", rid); put("profile", profile); put("text", text)
+                    put("execution_generation", generation)
+                }, 20_000, expectedSocketEpoch = epoch)
+                result.asObj()?.str("status") in setOf("queued", "redirected")
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { false }
+            if (!confirmed) setMessages(messages.map { if (it.id == id) it.copy(unconfirmed = true) else it })
+            appendSlashRow(shown, if (confirmed) "Steered next tool call." else "Couldn’t confirm steering. Check the message before trying again.")
+        }
+    }
 
     /** The slash dispatcher (upstream `SlashRunner.performSlash`, spec 1x-menus §8.2). */
     fun runSlash(text: String) {
@@ -1532,9 +1567,34 @@ class ChatSession(
         val cat = catalog
         SlashCatalog.retiredNotice("/$name", cat)?.let { appendSlashRow(shown, it); return }
         if (name in SlashCatalog.nativeUnsupported) { appendSlashRow(shown, "/$name isn't available in HQ yet."); return }
+        if (conn.sessionAuthority && (name == "s" || SlashCatalog.canonical("/$name", cat) == "/steer")) {
+            steerCommand(arg, shown)
+            return
+        }
         val spec = SlashCatalog.resolve("/$name", cat)
         when (val s = spec?.surface) {
             is SlashCatalog.Surface.Unavailable -> { appendSlashRow(shown, SlashCatalog.unavailableMessage(s.reason, SlashCatalog.canonical("/$name", cat))); return }
+            SlashCatalog.Surface.Picker("session") -> {
+                _state.value = _state.value.copy(screenAsk = ScreenAsk.Chats(arg))
+                return
+            }
+            SlashCatalog.Surface.Action("branch") -> {
+                if (busy) { appendSlashRow(shown, "Wait for this reply to finish, then branch."); return }
+                if (arg.isNotEmpty() && !conn.sessionAuthority) {
+                    appendSlashRow(shown, "This gateway supports /branch without a title."); return
+                }
+                if (branching) return
+                branching = true
+                scope.launch {
+                    try {
+                        val child = branch(null, arg)
+                        _state.value = _state.value.copy(screenAsk = ScreenAsk.OpenBranch(child, arg.ifEmpty { "New Chat" }))
+                    } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (e: Exception) { appendSlashRow(shown, "Couldn’t branch this chat. Check the chat list before retrying.") }
+                    finally { branching = false }
+                }
+                return
+            }
             SlashCatalog.Surface.Picker("model") -> { _state.value = _state.value.copy(screenAsk = ScreenAsk.Models(arg.ifEmpty { null })); return }
             SlashCatalog.Surface.Action("help") -> { _state.value = _state.value.copy(screenAsk = ScreenAsk.Commands); return }
             SlashCatalog.Surface.Action("new") -> { _state.value = _state.value.copy(screenAsk = ScreenAsk.NewChat(arg)); return }
@@ -1560,7 +1620,8 @@ class ChatSession(
             val out = try {
                 when (val s = spec?.surface) {
                     SlashCatalog.Surface.Action("title") -> if (arg.isEmpty()) exec(name, arg, command, row) else
-                        sessionCall("session.title", 30_000) { put("title", arg) }.asObj()?.str("title")?.let { "Title set: $it" } ?: "Title set."
+                        (if (conn.sessionAuthority) mutations.rename(net.sitekings.hermeshq.actions.ConnectionTransport(conn), storedId, profile, arg)
+                        else sessionCall("session.title", 30_000) { put("title", arg) }).asObj()?.str("title")?.let { "Title set: $it" } ?: "Title set."
                     SlashCatalog.Surface.Action("reasoning") -> if (arg.isEmpty()) {
                         "Reasoning: " + (sessionCall("config.get", 15_000) { put("key", "reasoning") }.asObj()?.str("value") ?: _state.value.model.reasoningEffort.ifEmpty { "default" })
                     } else {
@@ -1579,10 +1640,19 @@ class ChatSession(
                     }
                     SlashCatalog.Surface.Action("compress") -> {
                         updateSlashRow(row, if (arg.isEmpty()) "Compressing…" else "Compressing around “$arg”…")
-                        val r = if (conn.sessionAuthority) compression.send(
+                        val r = if (conn.sessionAuthority) mutations.compress(
                             net.sitekings.hermeshq.actions.ConnectionTransport(conn), storedId, profile, arg
                         ) else sessionCall("session.compress", 300_000) { if (arg.isNotEmpty()) put("focus_topic", arg) }
                         SlashResults.render(r).ifEmpty { "Compressed." }
+                    }
+                    SlashCatalog.Surface.Action("save") -> {
+                        if (_state.value.screenAsk is ScreenAsk.Export) "Finish the current export first."
+                        else exportTranscript(arg, { runtimeId ?: storedId }, ::sessionCall) { file ->
+                            if (_state.value.screenAsk != null) false else {
+                                _state.value = _state.value.copy(screenAsk = ScreenAsk.Export(file))
+                                true
+                            }
+                        }
                     }
                     is SlashCatalog.Surface.Rpc -> SlashResults.render(sessionCall(s.method, 60_000) { }).ifEmpty { "/$name: done" }
                     else -> exec(name, arg, command, row)
@@ -1687,7 +1757,15 @@ class ChatSession(
     // ---- Branch and Export ----
 
     /** A new chat from the whole chat (null) or from the start through a message; its stored id to open. */
-    suspend fun branch(fromMessageId: String?): String {
+    suspend fun branch(fromMessageId: String?, title: String? = null): String {
+        if (conn.sessionAuthority) {
+            if (busy) throw GatewayError("busy", "Wait for this reply to finish, then branch.")
+            val boundary = fromMessageId?.let { id ->
+                messages.firstOrNull { it.id == id }?.rowId?.takeIf { it > 0 }
+                    ?: throw GatewayError("gone", "This message isn't saved yet.")
+            }
+            return mutations.branch(net.sitekings.hermeshq.actions.ConnectionTransport(conn), storedId, profile, boundary, title)
+        }
         val r = if (fromMessageId != null) {
             if (busy) throw GatewayError("busy", "Stop the current reply before branching from it.")
             val count = RewindParams.branchCount(fromMessageId, messages) ?: throw GatewayError("gone", "This message isn't in the chat anymore.")

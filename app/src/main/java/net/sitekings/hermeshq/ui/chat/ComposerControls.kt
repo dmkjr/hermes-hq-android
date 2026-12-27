@@ -40,6 +40,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -96,7 +97,7 @@ internal fun ComposerEntry(
                 // Let the IME handle Return while it is composing a word.
                 if (field.composition != null) return@onPreviewKeyEvent false
                 val alternate = event.nativeKeyEvent.isCtrlPressed || event.nativeKeyEvent.isMetaPressed
-                if (!event.isShiftPressed && (sendOnEnter || alternate)) {
+                if (!event.isShiftPressed && !event.isAltPressed && (sendOnEnter || alternate)) {
                     if (event.nativeKeyEvent.repeatCount == 0) {
                         val mode = when {
                             !alternate || !busy -> defaultMode
@@ -107,7 +108,7 @@ internal fun ComposerEntry(
                     }
                     true
                 } else if (!alternate) {
-                    // Shift+Enter (or plain Enter with Send on Enter off): continue a list when appropriate.
+                    // Shift/Alt+Enter (or plain Enter with Send on Enter off): carry on a list when appropriate.
                     val edit = ListContinuation.newline(field.text, field.selection.start, field.selection.end)
                         ?: return@onPreviewKeyEvent false
                     state.field = TextFieldValue(

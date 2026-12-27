@@ -26,6 +26,7 @@ class MoreWorkspaceTest {
         assertEquals(listOf("Bot Profiles", "Import Sessions"), titles("Bots & Channels"))
         assertEquals("Status & Maintenance", titles("Insights & Status").first())
         assertEquals(listOf("Passwords", "Shopping & Payments"), titles("Personal"))
+        assertEquals(listOf("inbox"), searchRows(sections, "deliveries").map { it.route })
         assertEquals(listOf("jobs"), searchRows(sections, "cron").map { it.route })
         assertEquals(emptyList<String>(), searchRows(sections, "telegram").map { it.route })
     }

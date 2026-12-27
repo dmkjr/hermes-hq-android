@@ -515,9 +515,32 @@ class DemoGateway internal constructor(scheduleSeededHero: (Long, () -> Unit) ->
             }
             "session.resume", "session.activate" -> snapshot(chatOf(p))
             "session.info", "session.status" -> info(chatOf(p))
+            "session.export" -> buildJsonObject {
+                val rows = chatOf(p).spoken.map { row ->
+                    val content = if (p.bool("redact") == true) "[REDACTED]" else row.text("content").orEmpty()
+                    buildJsonObject { put("role", row.text("role")); put("content", content) }
+                }
+                val lines = rows.joinToString("\n\n") { "${it.text("role")}: ${it.text("content")}" }
+                put("content", when (p.str("format")) {
+                    "md" -> "# Demo transcript\n\n$lines"
+                    "html" -> "<pre>" + lines.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") + "</pre>"
+                    else -> JsonArray(rows).toString()
+                })
+            }
             "session.list" -> {
                 val rows = s.chats.values.filter { it.profile == (p.str("profile") ?: "default") }.sortedByDescending { it.lastActive }
                 buildJsonObject { put("sessions", JsonArray(rows.map(s::sessionRow))); put("total", rows.size) }
+            }
+            "session.branch_stored", "session.branch" -> {
+                val parent = if (method == "session.branch") chatOf(p)
+                    else s.chats[p.str("parent_session_id")] ?: throw RpcError(4001, "Session not found")
+                if (p.str("profile") != parent.profile) throw RpcError(4001, "Session not found")
+                val count = p.long("count")?.toInt() ?: parent.rows.size
+                if (count !in 0..parent.rows.size) throw RpcError(4000, "Invalid branch boundary")
+                val child = DemoChat(s.newId("demo-chat"), parent.profile, parent.title, s.now(), s.now(),
+                    parent.rows.take(count).toMutableList(), cwd = parent.cwd)
+                s.chats[child.id] = child
+                snapshot(child)
             }
             "session.create" -> {
                 val profile = p.str("profile")?.takeIf { it in s.bots } ?: "default"

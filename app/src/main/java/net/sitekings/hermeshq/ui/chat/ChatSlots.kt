@@ -47,6 +47,7 @@ class ChatSheets {
     var link by mutableStateOf(false)
     var prompts by mutableStateOf(false)
     var botChats by mutableStateOf(false)
+    var chatQuery by mutableStateOf("")
     var botInfo by mutableStateOf(false)
     /** ⋯ › More › Files or Changes. */
     var workspace by mutableStateOf<WorkspaceKind?>(null)

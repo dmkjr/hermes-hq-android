@@ -375,6 +375,7 @@ class AppModel(private val context: Context) {
             owner = { _roster.value.bots.let { b -> (b.firstOrNull { it.profile == "default" } ?: b.firstOrNull { it.isDefault })?.profile } })
         groups = rooms
         _roster.value = RosterState(bots = readRosterCache(http.account) ?: emptyList(), loading = true)
+        _unreadBots.value = unread.unreadSet(http.account.key)
         _sessions.value = SessionsState()
         rawRows = emptyList()
         loadReadState(http.account)
@@ -457,6 +458,8 @@ class AppModel(private val context: Context) {
     }
 
     private fun endSession() {
+        reportRead?.cancel()
+        reportRead = null
         uiPrefs?.stop(); uiPrefs = null   // as upstream SyncHub.tearDown: leaving the app is what flushes
         settingsSync?.stop(); settingsSync = null
         if (connection != null) net.sitekings.hermeshq.diagnostics.LogUploader.shared.setSender(null)
@@ -831,12 +834,14 @@ class AppModel(private val context: Context) {
                         }
                 }
                 val full = conn.call("profiles.list", JsonObject(emptyMap()), 120_000)
+                if (connection !== conn) return@launch
                 val bots = botFence.apply(parseRoster(full), issued)
                 _roster.value = RosterState(bots, loading = false, error = null, refreshedAt = System.currentTimeMillis())
                 writeRosterCache(conn.http.account, full.toString())
                 settingsSync?.rosterArrived(full)
                 photos.rowsArrived(bots, conn)
                 _unreadBots.value = unread.update(conn.http.account.key, bots, openChatKey)
+                checkBotReports(conn, bots)
             } catch (e: Exception) {
                 val msg = when {
                     e is RpcException -> e.message
@@ -844,6 +849,32 @@ class AppModel(private val context: Context) {
                     else -> (e as? GatewayError)?.friendly ?: e.message ?: "Couldn't load your bots."
                 }
                 _roster.value = _roster.value.copy(loading = false, error = msg)
+            }
+        }
+    }
+
+    private var reportRead: Job? = null
+
+    /** One bounded pass on newly active Bot Chats. An unavailable history route leaves the activity dot alone. */
+    private fun checkBotReports(conn: GatewayConnection, bots: List<Bot>) {
+        if (reportRead?.isActive == true) return
+        val account = conn.http.account.key
+        val checks = bots.mapNotNull { unread.reportCheck(account, it.profile) }.take(3)
+        if (checks.isEmpty()) return
+        reportRead = scope.launch {
+            for (check in checks) {
+                if (connection !== conn) return@launch
+                val sid = java.net.URLEncoder.encode(check.session, "UTF-8").replace("+", "%20")
+                val body = try {
+                    conn.http.json("GET", "/api/sessions/$sid/messages", listOf(
+                        "profile" to check.profile, "limit" to ReportCheck.LIMIT.toString(),
+                        "order" to "latest", "inline_images" to "false",
+                    ), timeoutS = 8).asObj()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) { null }
+                if (connection !== conn) return@launch
+                if (unread.settle(account, check, body)) _unreadBots.value -= check.profile
             }
         }
     }

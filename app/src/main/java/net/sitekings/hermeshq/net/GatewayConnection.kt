@@ -325,6 +325,9 @@ class GatewayConnection(
     }
 
     /** [authority] The live socket is served by the session authority (pending admissions, the held queue). */
+    internal fun activeGeneration(session: String, epoch: Int): Int? =
+        socket?.takeIf { it.sessionAuthority && epoch == socketEpoch }?.generation(session)
+
     val sessionAuthority: Boolean get() = socket?.sessionAuthority == true
 
     fun answer(id: String, result: JsonObject): Boolean = socket?.answer(id, result) ?: false
