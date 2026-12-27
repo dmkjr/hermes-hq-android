@@ -1,7 +1,7 @@
 # Contributing to HQ for Android
 
 Thanks for helping. HQ for Android is the Android port of the [HQ iOS app](https://github.com/mrcharlesiv/hermes-hq-app)
-for Hermes Agent. The iOS app is the reference: a change should make Android behave like iOS, or fix an Android bug.
+for Hermes Agent. Use the official Android app for device behavior, the shared HQ 2 web app for cross-client changes, and the original native app for gateway compatibility. Follow [the upstream review procedure](UPSTREAM.md#sync-procedure) before each release.
 
 ## Ground rules
 

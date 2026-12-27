@@ -30,6 +30,9 @@ data class ChatMessage(
     val reactionRow: Long? = null,
     /** [alerts] The plugin card a `plugin_card` notice carries (its directive can draw an alert card). */
     val pluginCard: PluginCard? = null,
+    /** Local send identity survives a reconnect. History evidence only belongs to the incoming page. */
+    val submissionId: String? = null,
+    @Transient val receivedSubmissions: Set<String> = emptySet(),
 ) {
     @Serializable
     enum class Role { USER, ASSISTANT, SYSTEM }

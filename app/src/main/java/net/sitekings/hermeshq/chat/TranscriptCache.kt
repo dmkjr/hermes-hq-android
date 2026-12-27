@@ -17,7 +17,7 @@ import java.security.MessageDigest
  */
 class TranscriptCache(private val root: File) {
     constructor(context: Context) : this(File(context.filesDir, "transcripts"))
-    private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private val memory = object : LinkedHashMap<String, List<ChatMessage>>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<ChatMessage>>?) = size > 8
     }
@@ -40,8 +40,9 @@ class TranscriptCache(private val root: File) {
 
     @Synchronized
     fun write(accountKey: String, profile: String, storedId: String, messages: List<ChatMessage>) {
-        if (messages.isEmpty()) return
         val f = file(accountKey, profile, storedId)
+        // Deleting the final unconfirmed send must also retire its cached copy.
+        if (messages.isEmpty() && memory[f.path]?.none { it.unconfirmed } != false) return
         memory[f.path] = messages
         io.launch {
             runCatching {

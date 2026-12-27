@@ -464,6 +464,7 @@ internal object SettingsSearch {
             Hit("Chat Bubbles", "App › Appearance", SettingsRoute.ChatBubbles), Hit("Backgrounds", "App › Appearance", SettingsRoute.Backgrounds),
             Hit("Thinking Bar", "App › Appearance", SettingsRoute.Appearance), Hit("Message Bar", "App › Chat", SettingsRoute.Chat),
             Hit("Open Links In", "App › Chat", SettingsRoute.Chat), Hit("Swipe Left in a Bot’s Chat", "App › Chat", SettingsRoute.Chat),
+            Hit("Suggest Next Message", "App › Chat", SettingsRoute.Chat),
             Hit("Send While Replying", "App › Chat", SettingsRoute.Chat), Hit("Remember Flash Setting", "App › Chat › Camera", SettingsRoute.Chat),
         )
         if (!gateway) return app

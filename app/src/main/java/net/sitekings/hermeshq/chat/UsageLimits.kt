@@ -2,6 +2,7 @@ package net.sitekings.hermeshq.chat
 
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -32,9 +33,55 @@ private fun JsonObject.strs(k: String) = (this[k] as? JsonArray)?.mapNotNull { (
 data class UsageWindow(val label: String, val usedPercent: Double, val resetsAt: Long? = null, val modelScoped: Boolean = false) {
     companion object {
         fun decode(o: JsonObject): UsageWindow? {
-            val label = o.s("label") ?: return null
+            val label = o.s("label") ?: "Allowance"
             val used = o.d("used_percent") ?: return null
-            return UsageWindow(label, used, UsageDates.parse(o.s("resets_at")), o.s("scope") == "model")
+            val reset = UsageDates.parse(o.s("resets_at"))
+            if (reset == null && o["resets_at"] != null && o["resets_at"] != JsonNull) return null
+            return UsageWindow(label, used, reset, o.s("scope") == "model")
+        }
+    }
+}
+
+private fun JsonObject.windows() = objs("windows").orEmpty().take(32).mapNotNull(UsageWindow::decode)
+
+enum class UsageReason(val wire: String, val text: String) {
+    AFTER_REPLY("after_reply", "Shows after the next reply"),
+    REJECTED("rejected", "Key or sign-in rejected"),
+    THROTTLED("throttled", "Provider is limiting usage checks"),
+    UNREACHABLE("unreachable", "Couldn’t reach this provider"),
+    FAILED("failed", "Couldn’t read limits"),
+    UNSUPPORTED("unsupported", "Doesn’t report limits"),
+}
+
+/** A gateway reading is valid only until its expiry or the individual window reset. */
+data class DatedUsage(
+    val windows: List<UsageWindow>, val asOf: Long, val expiresAt: Long, val throttled: Boolean, val retryAt: Long?,
+) {
+    fun live(now: Long) = if (now < asOf || now >= expiresAt) emptyList() else windows.filter { it.resetsAt == null || it.resetsAt > now }
+
+    fun note(now: Long, reason: UsageReason?, pooled: Boolean): String {
+        val minutes = (now - asOf) / 60_000
+        val age = when {
+            minutes < 1 -> "just now"
+            minutes < 60 -> "${minutes}m ago"
+            else -> "${minutes / 60}h ago"
+        }
+        if (pooled) return "Last read $age"
+        val detail = when {
+            reason == UsageReason.AFTER_REPLY -> "updates with the next reply"
+            throttled -> "refresh throttled"
+            else -> "refresh failed"
+        }
+        val retry = retryAt?.takeIf { it > now }?.let { " · retry ${UsageDates.until(it, now)}" }.orEmpty()
+        return "Last read $age · $detail$retry"
+    }
+
+    companion object {
+        fun decode(value: JsonElement?): DatedUsage? {
+            val row = value as? JsonObject ?: return null
+            val asOf = UsageDates.parse(row.s("as_of")) ?: return null
+            val expiry = UsageDates.parse(row.s("expires_at"))?.takeIf { it > asOf } ?: return null
+            return DatedUsage(row.windows(), asOf, expiry, row.s("reason") == "throttled", UsageDates.parse(row.s("retry_at")))
         }
     }
 }
@@ -47,17 +94,28 @@ data class UsageAccount(val id: String, val label: String, val windows: List<Usa
         fun decode(o: JsonObject): UsageAccount? {
             val id = o.s("id") ?: return null
             val state = when (o.s("state")) { "ready" -> State.READY; "limited" -> State.LIMITED; "unavailable" -> State.UNAVAILABLE; else -> State.UNKNOWN }
-            return UsageAccount(id, o.s("label") ?: "", o.objs("windows")?.mapNotNull(UsageWindow::decode) ?: emptyList(), state, UsageDates.parse(o.s("resets_at")))
+            val windows = if (state == State.READY || state == State.LIMITED) o.windows() else emptyList()
+            return UsageAccount(id, o.s("label")?.takeUnless { it.equals(id, ignoreCase = true) }.orEmpty(), windows, state, UsageDates.parse(o.s("resets_at")))
         }
     }
 }
 
 /** `ProviderUsage`: one account's windows, or (a pool of several logins) one row per account. */
-data class ProviderUsage(val windows: List<UsageWindow>, val accounts: List<UsageAccount>?) {
+data class ProviderUsage(
+    val windows: List<UsageWindow>, val accounts: List<UsageAccount>?,
+    val lastKnown: DatedUsage? = null, val unavailable: Boolean = false, val showUnavailable: Boolean = true,
+) {
     companion object {
         fun decode(e: JsonElement?): ProviderUsage? {
             val o = e as? JsonObject ?: return null
-            return ProviderUsage(o.objs("windows")?.mapNotNull(UsageWindow::decode) ?: emptyList(), o.objs("accounts")?.mapNotNull(UsageAccount::decode))
+            val pooled = o["accounts"]?.let { it is JsonArray && it.isNotEmpty() } == true
+            val accounts = o.objs("accounts")?.mapNotNull(UsageAccount::decode)
+            val counts = accounts.orEmpty().groupingBy { it.id }.eachCount()
+            return ProviderUsage(
+                if (pooled) emptyList() else o.windows(), accounts?.filter { counts[it.id] == 1 },
+                if (pooled) null else DatedUsage.decode(o["last_known"]),
+                o.b("unavailable") == true, o.b("show_unavailable") != false,
+            )
         }
     }
 }
@@ -141,6 +199,9 @@ data class CatalogProvider(
     val usage: ProviderUsage? = null,
     val plan: PlanUsage? = null,
     val limit: ProviderLimit? = null,
+    val userDefined: Boolean = false,
+    val reason: UsageReason? = null,
+    val seen: Map<String, DatedUsage> = emptyMap(),
 ) {
     /** A row matches a slug by slug, display name, or alias. */
     fun matches(provider: String) = provider.isNotEmpty() && (slug == provider || name == provider || provider in aliases)
@@ -151,6 +212,11 @@ data class CatalogProvider(
             CatalogProvider(
                 slug = slug, name = row.s("name") ?: "", models = row.strs("models"), aliases = row.strs("aliases"),
                 authenticated = row.b("authenticated"),
+                userDefined = row.b("is_user_defined") == true,
+                reason = UsageReason.entries.firstOrNull { it.wire == row.s("usage_note") },
+                seen = (row["usage_seen"] as? JsonObject)?.entries?.take(64)?.mapNotNull { (id, value) ->
+                    DatedUsage.decode(value)?.let { id to it }
+                }?.toMap().orEmpty(),
                 pricing = (row["pricing"] as? JsonObject)?.mapNotNull { (id, v) -> ModelPrice.decode(v)?.let { id to it } }?.toMap() ?: emptyMap(),
                 pricingPending = row.b("pricing_pending") ?: false,
                 usage = ProviderUsage.decode(row["usage"]), plan = PlanUsage.decode(row["plan_usage"]), limit = ProviderLimit.decode(row["limit"]),
@@ -217,6 +283,7 @@ data class UsageBlock(
     val current: Boolean,
     val gauges: List<UsageGauge>,
     val notes: List<String>,
+    val dated: Boolean = false,
 )
 
 /** A pay-as-you-go login's credits as Hermes gives them. Never a number Hermes didn't give. */
@@ -257,6 +324,7 @@ object UsageLimitsModel {
     const val NOT_REPORTED = "Not reported yet"
     const val REFILLED = "Refilled"
     const val NOUS = "nous"
+    private val nousRoutes = setOf(NOUS, "nous-portal")
     const val BALANCE_ELSEWHERE = "Shows in a chat that uses it"
     const val BALANCE_NOT_STARTED = "Shows once this chat has started"
     const val BALANCE_FOOTER = "Balances as Hermes reports them. A provider paid by API key may not report one."
@@ -293,7 +361,14 @@ object UsageLimitsModel {
             }
             val plan = row.plan
             val accounts = row.usage?.accounts
-            val windows = row.usage?.windows
+            val usage = row.usage
+            val windows = when {
+                usage == null || usage.unavailable -> emptyList()
+                usage.lastKnown == null -> usage.windows
+                else -> usage.windows.filterNot { passed(it.resetsAt, now) }
+            }
+            val last = usage?.lastKnown?.takeIf { windows.isEmpty() }
+            val dated = last?.live(now).orEmpty()
             when {
                 plan != null -> {
                     val notes = ArrayList(limitNotes)
@@ -303,20 +378,38 @@ object UsageLimitsModel {
                 }
                 !accounts.isNullOrEmpty() -> accounts.forEachIndexed { i, account ->
                     val notes = if (i == 0) ArrayList(limitNotes) else ArrayList()
+                    val saved = row.seen[account.id]?.takeIf { account.state == UsageAccount.State.UNKNOWN }
+                    val old = saved?.live(now).orEmpty()
                     when {
                         account.state == UsageAccount.State.UNAVAILABLE -> notes += "Signed out"
-                        account.state == UsageAccount.State.UNKNOWN && account.windows.isEmpty() -> notes += NOT_REPORTED
+                        account.state == UsageAccount.State.UNKNOWN -> {
+                            if (saved != null && old.isNotEmpty()) {
+                                notes += saved.note(now, row.reason, pooled = true)
+                            } else if (row.seen.isEmpty()) notes += NOT_REPORTED
+                        }
                         account.state == UsageAccount.State.LIMITED && account.windows.isEmpty() && passed(account.resetsAt, now) -> notes += REFILLED
                         account.state == UsageAccount.State.LIMITED && account.windows.isEmpty() ->
                             notes += "Used up" + (account.resetsAt?.let { " · resets ${UsageDates.until(it, now)}" } ?: "")
                         else -> {}
                     }
+                    val live = account.windows
+                    if (old.isEmpty() && live.isEmpty() && notes.isEmpty()) return@forEachIndexed
                     val label = account.label.trim()
                     out += UsageBlock("${row.slug}.${account.id}", row.slug, title, label.ifEmpty { "Account ${i + 1}" }, current,
-                        windowGauges(account.windows, "${row.slug}.${account.id}", now), notes)
+                        windowGauges(live + old, "${row.slug}.${account.id}", now), notes, dated = old.isNotEmpty())
                 }
-                !windows.isNullOrEmpty() -> out += UsageBlock(row.slug, row.slug, title, null, current, windowGauges(windows, row.slug, now), limitNotes)
-                limitNotes.isNotEmpty() -> out += UsageBlock(row.slug, row.slug, title, null, current, emptyList(), limitNotes)
+                else -> {
+                    val notes = when {
+                        windows.isNotEmpty() -> limitNotes
+                        dated.isNotEmpty() && last != null -> limitNotes + last.note(now, row.reason, pooled = false)
+                        usage?.unavailable == true -> if (usage.showUnavailable) limitNotes + "Usage temporarily unavailable" else limitNotes
+                        limitNotes.isNotEmpty() -> limitNotes
+                        else -> listOfNotNull(row.reason?.takeIf { !row.userDefined && (current || it != UsageReason.UNSUPPORTED) }?.text)
+                    }
+                    if (windows.isNotEmpty() || dated.isNotEmpty() || notes.isNotEmpty()) {
+                        out += UsageBlock(row.slug, row.slug, title, null, current, windowGauges(windows + dated, row.slug, now), notes, dated = dated.isNotEmpty())
+                    }
+                }
             }
         }
         return out.filter { it.current } + out.filter { !it.current }
@@ -324,7 +417,9 @@ object UsageLimitsModel {
 
     /** The gateway refreshes usage in the background after each read: an account it hasn't heard from yet is often known a few seconds later. */
     fun worthAskingAgain(providers: List<CatalogProvider>): Boolean = providers.any { row ->
-        if (row.authenticated == false || row.models.isEmpty()) return@any false
+        if (row.authenticated == false || row.models.isEmpty() || row.reason != null ||
+            row.usage?.unavailable == true || row.usage?.lastKnown != null
+        ) return@any false
         val accounts = row.usage?.accounts
         if (accounts != null) accounts.any { it.state == UsageAccount.State.UNKNOWN && it.windows.isEmpty() } else row.usage == null && row.plan == null
     }
@@ -334,13 +429,13 @@ object UsageLimitsModel {
         val row = providers?.firstOrNull { it.matches(provider) } ?: return null
         val limit = row.limit
         if (limit != null && limit.account && !passed(limit.resetsAt, now)) return "Rate limited" + (limit.resetsAt?.let { " · back ${UsageDates.until(it, now)}" } ?: "")
-        val tightest = blocks(listOf(row), provider, now).flatMap { it.gauges }.minByOrNull { it.left } ?: return null
+        val tightest = blocks(listOf(row), provider, now).filterNot { it.dated }.flatMap { it.gauges }.minByOrNull { it.left } ?: return null
         return "${tightest.title} · ${tightest.leftText}"
     }
 
     /** The allowance the page leads with: the chat's provider's tightest. */
     fun headline(blocks: List<UsageBlock>): Pair<UsageBlock, UsageGauge>? =
-        blocks.filter { it.current }.flatMap { b -> b.gauges.map { b to it } }.minByOrNull { it.second.left }
+        blocks.filter { it.current && !it.dated }.flatMap { b -> b.gauges.map { b to it } }.minByOrNull { it.second.left }
 
     private fun windowGauges(windows: List<UsageWindow>, id: String, now: Long) =
         windows.mapIndexed { i, w -> gauge("$id.$i", w.label, 1 - w.usedPercent / 100, w.resetsAt, now) }
@@ -433,13 +528,32 @@ object UsageLimitsModel {
             if (line.startsWith("Provider: ")) { provider = line.removePrefix("Provider: ").split(' ').firstOrNull()?.lowercase(); continue }
             val p = provider ?: continue
             if (p in out) continue
-            val label = if (p == NOUS) "Total usable:" else "Credits balance:"
+            val label = if (p in nousRoutes) "Total usable:" else "Credits balance:"
             if (!line.startsWith(label)) continue
             val value = line.removePrefix(label).trim()
-            if (p != NOUS && value == "unlimited") out[p] = UsageBalance.Unlimited
+            if (p !in nousRoutes && value.equals("unlimited", ignoreCase = true)) out[p] = UsageBalance.Unlimited
             else dollars(value)?.let { out[p] = UsageBalance.Amount(it) }
         }
         return out
+    }
+
+    private const val MONEY = """-?\$(?:[0-9]{1,15}|[0-9]{1,3}(?:,[0-9]{3}){1,4})\.[0-9]{2}"""
+    private val spend = Regex("""API key usage: $MONEY total(?: • $MONEY (?:today|this week|this month)){0,3}""")
+
+    fun routerEligible(rows: List<CatalogProvider>, current: String): Boolean {
+        if (current != "openrouter") return false
+        val row = rows.singleOrNull { it.slug == current } ?: return false
+        return !row.userDefined && row.authenticated != false && row.usage?.accounts.isNullOrEmpty()
+    }
+
+    /** Display only the numeric form of a single OpenRouter provider's spend report. */
+    fun routerSpend(text: String): String? {
+        val lines = text.lineSequence().take(129).toList()
+        if (lines.size > 128) return null
+        val provider = lines.singleOrNull { it.trimStart().startsWith("provider:", ignoreCase = true) }
+        if (!provider.equals("Provider: openrouter", ignoreCase = true)) return null
+        return lines.firstOrNull { it.length <= 256 && spend.matches(it) }
+            ?.removePrefix("API key usage: ")?.replace(" total", " spent on this key")
     }
 
     /** Nous's balance from `billing.state`: the credits it can spend; the free tier and a signed-out login have none. */
@@ -477,22 +591,24 @@ object UsageLimitsModel {
         val reported = (report as? UsageRead.Done)?.value ?: emptyMap()
         val billed = (billing as? UsageRead.Done)?.value?.let(::nousBalance)
         val notStarted = report == UsageRead.NotAsked && !offline
+        val portal = providers.filter { it.slug == NOUS }.ifEmpty { providers.filter { it.slug == "nous-portal" } }
+            .singleOrNull()?.takeIf { !it.userDefined && it.usage?.accounts.isNullOrEmpty() }
         val ordered = providers.filter { it.matches(currentProvider) } + providers.filter { !it.matches(currentProvider) }
         return ordered.mapNotNull { row ->
             val title = providerTitle(row)
             if (row.authenticated == false || row.slug in shown || row.models.isEmpty() || !seen.add(title)) return@mapNotNull null
             val current = row.matches(currentProvider)
             val reads = ArrayList<UsageBalance>()
-            val figure = reported[row.slug]
+            val figure = reported[row.slug] ?: if (row === portal && row.slug == "nous-portal") reported[NOUS] else null
             if (figure != null) reads += figure
-            else if ((current && row.slug in balanceInItsOwnChat) || row.slug == NOUS) reads += waiting(report, offline)
-            if (row.slug == NOUS && billing != UsageRead.NotAsked) reads += billed ?: waiting(billing, offline)
+            else if ((current && row.slug in balanceInItsOwnChat) || row.slug in nousRoutes) reads += waiting(report, offline)
+            if (row === portal && billing != UsageRead.NotAsked) reads += billed ?: waiting(billing, offline)
             val balance = reads.maxByOrNull(::rank) ?: UsageBalance.Unavailable
             val note = when {
                 balance is UsageBalance.Failed -> balance.why
                 balance == UsageBalance.Unavailable && !current && row.slug in balanceInItsOwnChat -> BALANCE_ELSEWHERE
                 balance == UsageBalance.Unavailable && notStarted &&
-                    ((current && row.slug in balanceInItsOwnChat) || (row.slug == NOUS && billed == null)) -> BALANCE_NOT_STARTED
+                    ((current && row.slug in balanceInItsOwnChat) || (row.slug in nousRoutes && billed == null)) -> BALANCE_NOT_STARTED
                 else -> null
             }
             UsageBalanceRow(row.slug, title, current, balance, note)

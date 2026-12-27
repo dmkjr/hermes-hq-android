@@ -346,6 +346,13 @@ class ChatLookPrefs internal constructor(private val prefs: SharedPreferences, p
     val composerStyle: StateFlow<ComposerStyle> = _composerStyle
     fun setComposerStyle(s: ComposerStyle) { _composerStyle.value = s; put(KEY_COMPOSER_STYLE, s.raw) }
 
+    private val _suggestNextMessage = MutableStateFlow(prefs.getBoolean(KEY_SUGGEST_NEXT_MESSAGE, false))
+    val suggestNextMessage: StateFlow<Boolean> = _suggestNextMessage
+    fun setSuggestNextMessage(on: Boolean) {
+        _suggestNextMessage.value = on
+        prefs.edit().putBoolean(KEY_SUGGEST_NEXT_MESSAGE, on).apply()
+    }
+
     private val _links = MutableStateFlow(LinkBrowser.from(str(KEY_LINKS)))
     val linkBrowser: StateFlow<LinkBrowser> = _links
     fun setLinkBrowser(b: LinkBrowser) { _links.value = b; put(KEY_LINKS, b.raw.takeIf { b != LinkBrowser.IN_APP }) }
@@ -380,6 +387,7 @@ class ChatLookPrefs internal constructor(private val prefs: SharedPreferences, p
         _bubbleCorners.value = DEFAULT_CORNERS; _bubbleStyle.value = BubbleStyle.SOLID; _plainReplies.value = false
         _messageColour.value = MessageColour.Theme; _botColours.value++; reload()
         _thinkingDrive.value = ThinkingDrive.LIGHTSPEED; _composerStyle.value = ComposerStyle.COMPACT; _links.value = LinkBrowser.IN_APP
+        _suggestNextMessage.value = false
         _swipeLeft.value = ChatSwipeLeft.CHATS; _sendWhileBusy.value = SendWhileBusy.AUTO; _rememberFlash.value = false
     }
 
@@ -391,6 +399,7 @@ class ChatLookPrefs internal constructor(private val prefs: SharedPreferences, p
         _messageColour.value = MessageColour.from(str(KEY_MESSAGE_COLOUR))
         _thinkingDrive.value = ThinkingDrive.from(str(KEY_THINKING_DRIVE))
         _composerStyle.value = ComposerStyle.from(str(KEY_COMPOSER_STYLE))
+        _suggestNextMessage.value = prefs.getBoolean(KEY_SUGGEST_NEXT_MESSAGE, false)
         _sendWhileBusy.value = SendWhileBusy.from(str(KEY_SEND_WHILE_BUSY))
         _botColours.value = _botColours.value + 1
     }
@@ -404,6 +413,7 @@ class ChatLookPrefs internal constructor(private val prefs: SharedPreferences, p
         const val KEY_PLAIN_REPLIES = "hqn.theme.plainReplies"
         const val KEY_MESSAGE_COLOUR = "hqn.theme.messageColour"
         const val KEY_THINKING_DRIVE = "hqn.thinkingDrive"
+        const val KEY_SUGGEST_NEXT_MESSAGE = "hqn.suggestNextMessage"
         const val KEY_COMPOSER_STYLE = "hqn.composerStyle"
         const val KEY_LINKS = "hqn.links.browser"
         const val KEY_SWIPE_LEFT = "hqn.chatSwipeLeft"

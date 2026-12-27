@@ -119,6 +119,7 @@ internal fun rememberChatBehaviourUi(): ChatBehaviourUi {
     val browser by prefs.fileBrowser.collectAsState()
     val strip by prefs.sessionStrip.collectAsState()
     val composer by look.composerStyle.collectAsState()
+    val suggestNext by look.suggestNextMessage.collectAsState()
     val links by look.linkBrowser.collectAsState()
     val swipe by look.chatSwipeLeft.collectAsState()
     val send by look.sendWhileBusy.collectAsState()
@@ -131,6 +132,9 @@ internal fun rememberChatBehaviourUi(): ChatBehaviourUi {
                 SwitchRow("Files Button in Chats", browser, icon = RowIcon(Icons.Rounded.Folder, Tiles.blue)) { prefs.setFileBrowser(it) }
                 SwitchRow("Other Chats at the Top", strip, icon = RowIcon(Icons.Rounded.Layers, Tiles.indigo)) { prefs.setSessionStrip(it) }
                 NavRow("Open Links In", links.label, icon = RowIcon(Icons.Rounded.Explore, Tiles.cyan)) { pick = "links" }
+            }
+            group("suggestNextMessage", footer = "After a reply, tap the arrow in the empty message box to fill in the bot’s suggestion. You can edit it before sending. Some bots and replies skip suggestions.") {
+                SwitchRow("Suggest Next Message", suggestNext, icon = RowIcon(Icons.Rounded.AutoAwesome, Tiles.purple)) { look.setSuggestNextMessage(it) }
             }
             group("swipe", header = "Swipe Left in a Bot’s Chat", dividerStart = ICON_DIVIDER,
                 footer = "Swipe in from the right edge of a bot’s chat or tap the small tab at that edge.") {

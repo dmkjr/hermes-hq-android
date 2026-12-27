@@ -179,6 +179,7 @@ object HistoryFold {
                         role = if (role == "user") Role.USER else Role.SYSTEM,
                         parts = if (text.isEmpty()) emptyList() else listOf(Part.Text(text, ts)),
                         timestamp = ts, rowId = rowId, attachmentRefs = refs,
+                        receivedSubmissions = deliveryIds(row, meta),
                         systemNotice = role == "system", deliveryFrom = sender,
                         reactions = MessageReactions.fromRow(row),
                     )
@@ -255,6 +256,25 @@ object HistoryFold {
     private fun codexFinalText(row: JsonObject): String? =
         row.arr("codex_message_items")?.lastOrNull()?.let { textFromUnknown(it) }?.takeIf { it.isNotBlank() }
 
+    /** A gateway may join several queued sends in a single visible user row. */
+    private fun deliveryIds(row: JsonObject, meta: JsonObject?): Set<String> {
+        if (row.str("role") != "user" || (row.long("row_id") ?: 0L) <= 0 ||
+            row.str("display_kind") in setOf("hidden", "internal") || row.str("row_kind") == "compaction" ||
+            meta?.bool("model_only") == true || row.bool("model_only") == true ||
+            row.bool("truncated") == true || row.bool("archived") == true || row.bool("partial") == true) return emptySet()
+        return buildSet {
+            fun collect(value: JsonElement?) {
+                val id = (value as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return
+                if (id.isNotBlank()) add(id.removePrefix("hq-"))
+            }
+            for (source in listOfNotNull(row, meta)) {
+                collect(source["submission_id"])
+                collect(source["input_id"])
+            }
+            meta?.arr("submission_ids")?.forEach(::collect)
+        }
+    }
+
     private fun displayMetadata(row: JsonObject): JsonObject? = when (val m = row["display_metadata"]) {
         is JsonObject -> m
         is JsonPrimitive -> m.asStr()?.let { runCatching { HermesJson.parseToJsonElement(it).asObj() }.getOrNull() }
@@ -308,3 +328,7 @@ object HistoryFold {
         return err != null && err !is JsonNull && (err.asStr()?.isNotBlank() ?: true)
     }
 }
+
+/** The caller supplies evidence only from this account, profile and chat. Text alone is ambiguous. */
+internal fun ChatMessage.needsDeliveryReview(received: Set<String>): Boolean =
+    unconfirmed && role == Role.USER && submissionId?.removePrefix("hq-") !in received

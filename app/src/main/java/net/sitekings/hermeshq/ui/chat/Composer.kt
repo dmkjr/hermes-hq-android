@@ -23,6 +23,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
@@ -105,6 +106,7 @@ fun ChatComposer(
     modelPill: String = "",
     onModel: () -> Unit = {},
     attachmentTray: (@Composable () -> Unit)? = null,
+    suggestion: String? = null,
 ) {
     val slots = LocalChatSlots.current
     val query = if (state.editingQueued == null && state.editingMessage == null && state.cardStrip == null) {
@@ -122,6 +124,15 @@ fun ChatComposer(
     val hasWords = hasText || state.links.isNotEmpty()
     val saving = state.cardStrip?.saves == true || state.editingQueued != null || state.editingMessage != null
     val replying = threadFrom != null
+    fun emptyDraft() = state.text.isEmpty() && state.field.composition == null && state.links.isEmpty() &&
+        state.editingQueued == null && state.editingMessage == null && state.cardStrip == null &&
+        !busy && !replying && !hasAttachments
+    val hint = suggestion?.takeIf { emptyDraft() }
+    fun acceptSuggestion() {
+        if (hint == null || !emptyDraft() || chat.state.value.offeredSuggestion != hint) return
+        state.set(hint)
+        chat.dismissSuggestion()
+    }
     val canSend = if (replying) hasWords && !hasAttachments else (hasWords || hasAttachments) && attachmentsReady
     fun submit(mode: SendMode) {
         if (saving) {
@@ -173,11 +184,17 @@ fun ChatComposer(
             }
             val field: @Composable (Modifier) -> Unit = { mod ->
                 ComposerEntry(
-                    state, mod, placeholder = if (busy && !saving) "Steer or queue a message" else "Message $botName",
+                    state, mod, suggestion = hint, onAccept = ::acceptSuggestion, onDismiss = chat::dismissSuggestion,
+                    placeholder = if (busy && !saving) "Steer or queue a message" else "Message $botName",
                     sendOnEnter = sendOnEnter, busy = busy, defaultMode = defaultMode, onSubmit = ::submit,
                 )
             }
             val trailing: @Composable RowScope.() -> Unit = {
+                if (hint != null) {
+                    ComposerControl("Use suggestion: $hint", onClick = ::acceptSuggestion) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowForward, null, tint = it, modifier = Modifier.size(20.dp))
+                    }
+                }
                 // Preserve the memo mic's pointer gestures and the idle Talk replacement; this slot owns both.
                 if (!replying) slots.composerButtons(this, chat, hasWords)
                 if (saving) {

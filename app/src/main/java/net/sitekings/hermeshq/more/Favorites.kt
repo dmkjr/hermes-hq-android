@@ -33,7 +33,7 @@ object TileKind {
         LINK -> Triple("Link", "link", "accent")
         SECTION -> Triple("Section", "line.3.horizontal", "gray")
         GATEWAY -> Triple("Gateway", "gauge.with.dots.needle.67percent", "gray")
-        USAGE -> Triple("Usage", "chart.bar.fill", "accent")
+        USAGE -> Triple("Token Usage", "chart.bar.fill", "accent")
         ACTIVE -> Triple("Active Now", "bolt.horizontal.circle.fill", "accent")
         JOBS -> Triple("Upcoming Jobs", "calendar.badge.clock", "orange")
         KANBAN -> Triple("Kanban", "rectangle.split.3x1.fill", "yellow")

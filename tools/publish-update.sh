@@ -31,6 +31,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+bash "$ROOT/scripts/review-upstream.sh"
 PROPS="${HQ_RELEASE_PROPERTIES:-$HOME/private_keys/hq-android-release.properties}"
 export JAVA_HOME="${JAVA_HOME:-/opt/homebrew/opt/openjdk@17}"
 

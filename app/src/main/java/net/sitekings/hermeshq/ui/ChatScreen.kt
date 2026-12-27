@@ -208,6 +208,7 @@ fun ChatScreen(
     val swipeLeft by look.chatSwipeLeft.collectAsState()
     val sendWhileBusy by look.sendWhileBusy.collectAsState()
     val composerStyle by look.composerStyle.collectAsState()
+    val suggestNext by look.suggestNextMessage.collectAsState()
     val reactionsOn by prefs.messageReactions.collectAsState()
     val dark = LocalHQDark.current
     val backdrop = net.sitekings.hermeshq.settings.ChatLookPrefs.chatShows(chatBackdrop, appBackdrop)
@@ -545,6 +546,7 @@ fun ChatScreen(
             },
             style = composerStyle, threadFrom = sheets.threadFrom, onCancelThread = { sheets.threadFrom = null },
             onCommands = { sheets.commands = true }, modelPill = state.model.pill, onModel = { sheets.models = true },
+            suggestion = state.offeredSuggestion.takeIf { suggestNext && asks.isEmpty() && chat.runtimeId !in undeliveredAsks },
             attachmentTray = if (dockMedia) null else stagedMedia,
         )
         } // [/voice]

@@ -180,6 +180,7 @@ object SyncedSettings {
         s("hqn.thinkingDrive", CHAT_LOOK, codec = SyncedCodec.Text()),
         s("hqn.newChatAsksProject", APP, "hq.newChatAsksProject", SyncedCodec.Bool),
         s("hqn.sendWhileBusy", CHAT_LOOK, codec = SyncedCodec.Text()),
+        s("hqn.suggestNextMessage", CHAT_LOOK, codec = SyncedCodec.Bool),
         s("hqn.composerStyle", CHAT_LOOK, codec = SyncedCodec.Text()),
         s("hq.models.waitForCatalog", MODELS, codec = SyncedCodec.Bool),
         // Sounds

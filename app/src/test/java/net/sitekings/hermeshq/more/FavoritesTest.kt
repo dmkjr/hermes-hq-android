@@ -174,6 +174,7 @@ class FavoritesTest {
     @Test fun newKindsRoundTripThroughStore() {
         val link = QuickTile.make(TileKind.LINK, "t-link").copy(name = "Docs", url = "https://example.com/docs")
         val section = QuickTile.make(TileKind.SECTION, "t-sec").copy(name = "Work", collapsed = true)
+        assertEquals("Token Usage", QuickTile.make(TileKind.USAGE, "usage").shownName)
         val usage = QuickTile.make(TileKind.USAGE, "t-usage").copy(name = "Usage", size = "tall-card", days = 30)
         val list = QuickTileList(emptyList(), false).add(link).add(section).add(usage)
         val back = stored(list)

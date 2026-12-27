@@ -113,6 +113,7 @@ class SettingsSyncTest {
         val a = Device(gw)
         a.set(SyncedSettings.APP) { putString("hq.appearance", "dark"); putBoolean("hq.inAppTips", false); putInt("hq.attachmentLimitMb", 12) }
         a.set(SyncedSettings.VOICE) { putString("hq.voice.replyVoice", "phone"); putFloat("hq.voice.memoSpeed", 1.5f) }
+        a.set(SyncedSettings.CHAT_LOOK) { putBoolean("hqn.suggestNextMessage", true) }
         a.tiles.defaultModel = haiku
         a.set(SyncedSettings.VOICE) { putString(WordFixes.KEY, WordFixes.encode(listOf(WordFix("kua", "CUA")))) }
         a.push()
@@ -121,6 +122,7 @@ class SettingsSyncTest {
         fun v(key: String) = (doc[key] as JsonObject)["v"]
         assertEquals(SyncedValue.string("dark"), v("hqn.appearance"))
         assertEquals(SyncedValue.bool(false), v("hqn.inAppTips"))
+        assertEquals(SyncedValue.bool(true), v("hqn.suggestNextMessage"))
         assertEquals(SyncedValue.number(12.0), v("hqn.attachmentLimitMb"))
         assertEquals(SyncedValue.string("iphone"), v("hq.voice.replyVoice"))
         assertEquals(SyncedValue.number(1.5), v("hq.voice.memoSpeed"))
