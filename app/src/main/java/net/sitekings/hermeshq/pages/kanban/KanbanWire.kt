@@ -64,6 +64,9 @@ data class KanbanTask(
     val modelOverride: String? = null,
     val lastFailureError: String? = null,
     val consecutiveFailures: Int? = null,
+    val lastHeartbeatAt: Double? = null,
+    /** `local-only`, a repository, or the pull request whose checks must pass before the task can finish. */
+    val completionContract: String? = null,
     val diagnostics: List<KanbanDiagnostic>? = null,
     /** Set by an optimistic edit on the phone (never by the gateway): R21's "still exactly what this write left". */
     val editToken: Int = 0,
@@ -91,6 +94,8 @@ data class KanbanTask(
                 modelOverride = o.str("model_override"),
                 lastFailureError = o.str("last_failure_error"),
                 consecutiveFailures = o.int("consecutive_failures"),
+                lastHeartbeatAt = o["last_heartbeat_at"].pgSeconds(),
+                completionContract = o.str("completion_contract"),
                 diagnostics = o.arr("diagnostics")?.mapNotNull { it.asObj()?.let(KanbanDiagnostic::from) },
             )
         }
@@ -133,6 +138,9 @@ data class KanbanBoards(val boards: List<KanbanBoardMeta>, val current: String) 
         }
     }
 }
+
+/** A Hermes project a task can work in, on its own branch. */
+data class KanbanProject(val id: String, val name: String)
 
 data class KanbanProfile(val name: String, val isDefault: Boolean)
 

@@ -134,7 +134,7 @@ your phone.
 
 - **Jobs**: scheduled jobs by state, with run now, pause, edit and new. Start one from a **blueprint**, and read what
   jobs delivered in the **Cron Inbox**.
-- **Tasks** shared with your bots, **Kanban** boards when your gateway has them, and the **Artifacts** your chats
+- **Tasks** shared with your bots, **Kanban** boards with a Factory view when your gateway has them, and the **Artifacts** your chats
   produced.
 - **Terminal**: a real shell on your Hermes computer with up to eight tabs and **Require Unlock** (fingerprint, face
   or screen lock), which locks again when HQ goes to the background.

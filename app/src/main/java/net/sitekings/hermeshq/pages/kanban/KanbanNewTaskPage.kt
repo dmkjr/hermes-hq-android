@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -33,6 +34,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -40,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -52,6 +55,8 @@ import androidx.compose.runtime.LaunchedEffect
 import net.sitekings.hermeshq.AppModel
 import net.sitekings.hermeshq.pages.PagesRest
 import net.sitekings.hermeshq.ui.LocalChatColors
+import net.sitekings.hermeshq.ui.kit.HQMenu
+import net.sitekings.hermeshq.ui.kit.HQMenuItem
 
 /** New Task (docs/spec/1x-pages.md §4.7; upstream `App/Pages/Kanban/NewTaskSheet.swift`). */
 @Composable
@@ -67,6 +72,11 @@ internal fun KanbanNewTaskPage(model: AppModel, store: KanbanStore, initialStart
     var priority by remember { mutableStateOf("0") }
     var skills by remember { mutableStateOf("") }
     var goalMode by remember { mutableStateOf(false) }
+    var project by remember { mutableStateOf("") }
+    var hours by remember { mutableStateOf("") }
+    var reviewer by remember { mutableStateOf("") }
+    val projects by produceState(emptyList<KanbanProject>(), store) { value = store.projects() }
+    val hoursOk = hours.isEmpty() || hours.toIntOrNull() in 1..KanbanStore.NewTask.MAX_HOURS
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val focus = remember { FocusRequester() }
@@ -78,7 +88,7 @@ internal fun KanbanNewTaskPage(model: AppModel, store: KanbanStore, initialStart
     val bots = (listOf(state.resolvedDefault) + state.profiles.map { it.name }).filter { it.isNotEmpty() }.distinct()
 
     fun add() {
-        if (title.isBlank() || saving) return
+        if (title.isBlank() || saving || !hoursOk) return
         saving = true
         error = null
         val task = KanbanStore.NewTask(
@@ -86,6 +96,7 @@ internal fun KanbanNewTaskPage(model: AppModel, store: KanbanStore, initialStart
             priority = priority.toIntOrNull()?.coerceIn(0, 10) ?: 0,
             skills = skills.split(',').map { it.trim() }.filter { it.isNotEmpty() },
             start = start, goalMode = goalMode,
+            project = project, hours = hours.toIntOrNull(), reviewer = reviewer,
         )
         store.run({ runCatching { create(task) } }) { r ->
             saving = false
@@ -101,7 +112,7 @@ internal fun KanbanNewTaskPage(model: AppModel, store: KanbanStore, initialStart
             TextButton(onClick = close, enabled = !saving) { Text("✕", fontSize = 18.sp) }
             Text("New Task", fontWeight = FontWeight.SemiBold, fontSize = 17.sp, textAlign = TextAlign.Center, modifier = Modifier.weight(1f))
             if (saving) net.sitekings.hermeshq.ui.kit.ActivitySpinner(Modifier.padding(12.dp).width(20.dp).height(20.dp), strokeWidth = 2.dp)
-            else TextButton(onClick = ::add, enabled = title.isNotBlank()) { Text("Add", fontWeight = FontWeight.SemiBold) }
+            else TextButton(onClick = ::add, enabled = title.isNotBlank() && hoursOk) { Text("Add", fontWeight = FontWeight.SemiBold) }
         }
         error?.let { Text(it, color = colors.danger, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) }
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -135,6 +146,14 @@ internal fun KanbanNewTaskPage(model: AppModel, store: KanbanStore, initialStart
                 modifier = Modifier.clickable { more = !more }.padding(vertical = 8.dp),
             )
             if (more) {
+                if (projects.isNotEmpty()) Choice("Project", project, listOf("" to "Board Default") + projects.map { it.id to it.name }) { project = it }
+                Choice("Review By", reviewer, listOf("" to "No Review") + bots.map { it to model.ownerName(it) }) { reviewer = it }
+                if (reviewer.isNotEmpty()) Text("Adds a review task that starts when this one is done.", fontSize = 13.sp, color = colors.secondaryText)
+                net.sitekings.hermeshq.ui.kit.HQField(
+                    hours, { hours = it.filter(Char::isDigit).take(2) }, label = { Text("Time Limit in Hours (1–${KanbanStore.NewTask.MAX_HOURS})") },
+                    singleLine = true, isError = !hoursOk,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth(),
+                )
                 net.sitekings.hermeshq.ui.kit.HQField(
                     priority, { priority = it.filter(Char::isDigit).take(2) }, label = { Text("Priority (0–10)") }, singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth(),
@@ -149,11 +168,28 @@ internal fun KanbanNewTaskPage(model: AppModel, store: KanbanStore, initialStart
                     net.sitekings.hermeshq.ui.kit.HQSwitch(goalMode) { goalMode = it }
                 }
                 Text(
-                    "The task uses this board’s workspace and the bot’s own model. Change those on the desktop board.",
+                    "The task uses the bot’s own model. Change that on the desktop board.",
                     fontSize = 13.sp, color = colors.secondaryText,
                 )
             }
             Spacer(Modifier.height(net.sitekings.hermeshq.ui.TabBarClearance))
+        }
+    }
+}
+
+@Composable
+private fun Choice(title: String, chosen: String, options: List<Pair<String, String>>, pick: (String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Row(
+        Modifier.fillMaxWidth().clickable(role = Role.DropdownList) { open = true }.padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, modifier = Modifier.weight(1f))
+        Box {
+            Text("${options.firstOrNull { it.first == chosen }?.second ?: chosen} ▾", color = MaterialTheme.colorScheme.primary)
+            HQMenu(open, { open = false }) {
+                options.forEach { (id, name) -> HQMenuItem(name, checked = id == chosen) { open = false; pick(id) } }
+            }
         }
     }
 }

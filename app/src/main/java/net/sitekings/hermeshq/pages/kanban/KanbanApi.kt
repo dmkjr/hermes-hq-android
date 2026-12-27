@@ -14,6 +14,7 @@ import net.sitekings.hermeshq.net.bool
 import net.sitekings.hermeshq.net.double
 import net.sitekings.hermeshq.net.str
 import net.sitekings.hermeshq.pages.PagesRest
+import net.sitekings.hermeshq.pages.pgString
 
 /**
  * The Kanban plugin's REST calls (docs/spec/1x-pages.md §4.1; upstream `HermesKit/Pages/KanbanAPI.swift`):
@@ -53,12 +54,23 @@ class KanbanApi(private val http: GatewayHttp, private val nudger: KanbanNudger)
         ?.mapNotNull { r -> r.asObj()?.let { o -> o.str("name")?.let { KanbanProfile(it, o.bool("is_default") ?: false) } } }
         ?: emptyList()
 
+    suspend fun projects(): List<KanbanProject> = obj("GET", "$BASE/projects")["projects"]
+        .let { it as? kotlinx.serialization.json.JsonArray }
+        ?.mapNotNull { r ->
+            val o = r.asObj() ?: return@mapNotNull null
+            KanbanProject(o["id"].pgString() ?: return@mapNotNull null, o.str("name") ?: return@mapNotNull null)
+        }?.filter { it.id.isNotBlank() && it.name.isNotBlank() }
+        ?: emptyList()
+
+    /** [unattended]: the gateway answered that no default bot takes unassigned Ready cards. */
+    data class Orchestration(val fallback: String, val resolved: String, val unattended: Boolean)
+
     /** The board's fallback for unassigned Ready cards (`default_assignee`, '' when unset) and New Task's preselection. */
-    suspend fun orchestration(): Pair<String, String> {
+    suspend fun orchestration(): Orchestration {
         val o = obj("GET", "$BASE/orchestration")
         val fallback = (o.str("default_assignee") ?: "").trim()
         val resolved = (o.str("resolved_default_assignee") ?: "").trim()
-        return fallback to resolved.ifEmpty { "default" }
+        return Orchestration(fallback, resolved.ifEmpty { "default" }, "default_assignee" in o && fallback.isEmpty())
     }
 
     // ---- Writes ------------------------------------------------------------------------------------------------

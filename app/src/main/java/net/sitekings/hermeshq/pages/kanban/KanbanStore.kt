@@ -35,6 +35,10 @@ class KanbanStore(http: GatewayHttp, parent: CoroutineScope) {
         val profiles: List<KanbanProfile> = emptyList(),
         /** The board's fallback bot for unassigned Ready cards ('' when unset). */
         val fallback: String = "",
+        /** The gateway said no default bot takes unassigned Ready cards. */
+        val unattended: Boolean = false,
+        /** The Factory view is on show instead of the status chips. */
+        val factory: Boolean = false,
         /** New Task's preselected bot. */
         val resolvedDefault: String = "default",
         /** The user's chip pick per board slug. */
@@ -101,9 +105,9 @@ class KanbanStore(http: GatewayHttp, parent: CoroutineScope) {
     private suspend fun readProfiles() {
         try {
             val profiles = api.profiles()
-            val (fallback, resolved) = api.orchestration()
+            val defaults = api.orchestration()
             profilesAt = System.currentTimeMillis()
-            _state.update { it.copy(profiles = profiles, fallback = fallback, resolvedDefault = resolved) }
+            _state.update { it.copy(profiles = profiles, fallback = defaults.fallback, resolvedDefault = defaults.resolved, unattended = defaults.unattended) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -119,6 +123,19 @@ class KanbanStore(http: GatewayHttp, parent: CoroutineScope) {
         val stored = if (slug == _state.value.boards?.current) "" else slug
         generation++
         _state.update { it.copy(slug = stored, board = null, error = null) }
+    }
+
+    fun showFactory(on: Boolean) {
+        _state.update { it.copy(factory = on) }
+    }
+
+    /** The projects New Task offers: none when the gateway is too old to list them. */
+    suspend fun projects(): List<KanbanProject> = try {
+        api.projects()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        emptyList()
     }
 
     fun chooseStatus(status: String) {
@@ -242,6 +259,12 @@ class KanbanStore(http: GatewayHttp, parent: CoroutineScope) {
         val skills: List<String>,
         val start: String,
         val goalMode: Boolean,
+        /** A project's id; '' for the board's own workspace. */
+        val project: String = "",
+        /** 1 to [MAX_HOURS]; null for no limit. */
+        val hours: Int? = null,
+        /** The bot that gets a second task, reviewing this one once it is done; '' for none. */
+        val reviewer: String = "",
     ) {
         fun json(): JsonObject = buildJsonObject {
             put("title", title.trim())
@@ -251,7 +274,26 @@ class KanbanStore(http: GatewayHttp, parent: CoroutineScope) {
             if (skills.isNotEmpty()) put("skills", kotlinx.serialization.json.JsonArray(skills.map { kotlinx.serialization.json.JsonPrimitive(it) }))
             put("triage", start == "triage")
             put("goal_mode", goalMode)
+            putBuild()
         }
+
+        /** The review of [parent]. Hermes holds it until the parent is done. */
+        fun reviewJson(parent: String): JsonObject = buildJsonObject {
+            put("title", "Review: ${title.trim()}".take(240))
+            put("body", "Review the finished work from “${title.trim()}”. Say what you checked. " +
+                "Complete this card when the work is ready, or block it with what needs to change.")
+            put("assignee", reviewer)
+            put("priority", priority)
+            put("parents", kotlinx.serialization.json.JsonArray(listOf(kotlinx.serialization.json.JsonPrimitive(parent))))
+            putBuild()
+        }
+
+        private fun kotlinx.serialization.json.JsonObjectBuilder.putBuild() {
+            if (project.isNotEmpty()) put("project_id", project)
+            hours?.let { put("max_runtime_seconds", it * 3600) }
+        }
+
+        companion object { const val MAX_HOURS = 72 }
     }
 
     /** Returns the gateway's warning (a notice) on success; throws with the reason on failure. */
@@ -259,13 +301,25 @@ class KanbanStore(http: GatewayHttp, parent: CoroutineScope) {
         val board = _state.value.slug
         val created = api.create(task.json(), board)
         val made = created.task
+        val warnings = listOfNotNull(created.warning?.takeIf { it.isNotBlank() }).toMutableList()
+        if (task.reviewer.isNotEmpty()) {
+            // Never sent twice: a review that can't be confirmed is reported, not retried.
+            val review = try {
+                made?.let { api.create(task.reviewJson(it.id), board).task }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            }
+            if (review == null) warnings += "Couldn’t confirm the review task. Check the board before adding one."
+        }
         if (made != null && made.status != task.start) {
             // The start the person chose wins; a refusal leaves the task where the gateway put it.
             runCatching { api.patch(made.id, buildJsonObject { put("status", task.start) }, board) }
         }
         chooseStatus(task.start)
         settle()
-        return created.warning
+        return warnings.joinToString(" ").ifEmpty { null }
     }
 
     companion object {

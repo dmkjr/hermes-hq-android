@@ -8,6 +8,14 @@ version section, then run `tools/publish-update.sh`.
 
 ## [Unreleased]
 
+## [0.4.31] - 2026-12-27
+
+### Added
+
+- Kanban has a Factory view. Switch from Board to Factory to see tasks under Needs You, Find, Build, Check and Ship, with what is running now, what finished this week and how long work usually takes.
+- Factory says why a task is stuck: a quiet worker, repeated failures, or model credits or a limit reached. Tasks tied to a pull request show its number.
+- In New Task → More Options, choose a project, set a time limit and pick a bot to review the finished work. The review starts when the task is done.
+
 ## [0.4.30] - 2026-12-27
 
 ### Added

@@ -14,6 +14,7 @@ internal class DemoKanban {
     private var boardName = "Launch board"
     private val columns = linkedMapOf(
         "done" to mutableListOf(task("done-notes", "Publish the welcome guide", "done", "default")),
+        "todo" to mutableListOf(),
         "ready" to mutableListOf(task("ready-copy", "Review launch copy", "ready", "scout")),
         "running" to mutableListOf(task("running-check", "Check onboarding flow", "running", "default")),
         "blocked" to mutableListOf(task("blocked-assets", "Collect product screenshots", "blocked", "scout", "waiting")),
@@ -106,7 +107,11 @@ internal class DemoKanban {
             tail == listOf("tasks") && method == "POST" -> {
                 val title = body.str("title")?.trim()?.takeIf(String::isNotEmpty) ?: fail(422, "title is required")
                 val id = "demo-new-${serial++}"
-                val status = if (body.bool("triage") == true) "triage" else "ready"
+                val status = when {
+                    body.bool("triage") == true -> "triage"
+                    "parents" in body -> "todo"
+                    else -> "ready"
+                }
                 val assignee = body.str("assignee")?.takeIf(String::isNotEmpty)
                 val made = task(id, title, status, assignee, body = body.str("body") ?: "")
                 columns.getValue(status).add(made)

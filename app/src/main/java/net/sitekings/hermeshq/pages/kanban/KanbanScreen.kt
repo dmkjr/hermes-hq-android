@@ -237,7 +237,7 @@ private fun KanbanBoardPage(
     // A search that empties the picked chip drops the pick.
     val status = if (picked != null && (query.isBlank() || (counts[picked] ?: 0) > 0)) picked else KanbanModel.defaultStatus(order, counts)
     val tasks = filtered?.columns?.firstOrNull { it.name == status }?.tasks ?: emptyList()
-    LaunchedEffect(status, state.slug) { list.scrollToItem(0) }
+    LaunchedEffect(status, state.slug, state.factory) { list.scrollToItem(0) }
     val fallbackName = state.fallback.takeIf { it.isNotEmpty() }?.let { model.ownerName(it) } ?: ""
 
     fun write(task: KanbanTask, key: String, block: suspend KanbanStore.() -> String?) {
@@ -255,6 +255,18 @@ private fun KanbanBoardPage(
                 }, millis = 4000))
             }
         }
+    }
+
+    val row: @Composable (KanbanTask, Boolean) -> Unit = { t, last ->
+        TaskRow(
+            model, t, state, fallbackName, last = last,
+            lines = if (state.factory) KanbanFactory.lines(t) else emptyList(),
+            open = { openTask(t.id) },
+            move = { to -> write(t, "move") { move(t, to) } },
+            assign = { p -> write(t, "assign") { assign(t, p) } },
+            archive = { write(t, "archive") { archive(t).first } },
+            delete = { pendingDelete = t },
+        )
     }
 
     BackHandler(managing) { managing = false }
@@ -275,7 +287,7 @@ private fun KanbanBoardPage(
             net.sitekings.hermeshq.ui.kit.GlassActions(
                 androidx.compose.material.icons.Icons.Outlined.Info to ("About Kanban" to { showHelp = true }),
                 Icons.Rounded.Search to ("Search Tasks" to { searching = true }),
-                androidx.compose.material.icons.Icons.Rounded.Add to ("New Task" to { newTask(if (status == "ready") "ready" else "triage") }),
+                androidx.compose.material.icons.Icons.Rounded.Add to ("New Task" to { newTask(if (state.factory || status == "ready") "ready" else "triage") }),
             )
         }
         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
@@ -283,7 +295,11 @@ private fun KanbanBoardPage(
             Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 BoardPicker(state, store, onRename = { renaming = it }, manage = { managing = true }, onPick = { query = "" })
             }
-            LazyRow(
+            net.sitekings.hermeshq.ui.kit.HQSegments(
+                listOf("Board", "Factory"), if (state.factory) 1 else 0,
+                { store.showFactory(it == 1) }, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            )
+            if (!state.factory) LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -306,6 +322,7 @@ private fun KanbanBoardPage(
                     net.sitekings.hermeshq.ui.kit.ActivitySpinner()
                     Text("Loading…", color = LocalChatColors.current.secondaryText, modifier = Modifier.padding(top = 8.dp))
                 }
+                state.factory -> FactoryList(filtered ?: board, state, query, list, row)
                 tasks.isEmpty() -> EmptyChip(status, query) { newTask(if (status == "ready") "ready" else "triage") }
                 else -> LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = net.sitekings.hermeshq.ui.TabBarClearance)) {
                     val groups = if (status == "done") KanbanModel.groupBy(tasks) { KanbanModel.doneGroup(it.completedAt) }
@@ -320,14 +337,7 @@ private fun KanbanBoardPage(
                             )
                         }
                         itemsIndexed(rows, key = { _, task -> "${state.effectiveSlug}:${task.id}" }) { index, t ->
-                            TaskRow(
-                                model, t, state, fallbackName, last = index == rows.lastIndex,
-                                open = { openTask(t.id) },
-                                move = { to -> write(t, "move") { move(t, to) } },
-                                assign = { p -> write(t, "assign") { assign(t, p) } },
-                                archive = { write(t, "archive") { archive(t).first } },
-                                delete = { pendingDelete = t },
-                            )
+                            row(t, index == rows.lastIndex)
                         }
                     }
                 }
@@ -362,6 +372,35 @@ private fun KanbanBoardPage(
             },
             dismissButton = { HQAlertButton(onClick = { deletingBoard = null }) { Text("Cancel") } },
         )
+    }
+}
+
+/** The Factory view: pace, then each stage that has work. A search narrows both. */
+@Composable
+private fun FactoryList(
+    board: KanbanBoard, state: KanbanStore.State, query: String,
+    list: androidx.compose.foundation.lazy.LazyListState, row: @Composable (KanbanTask, Boolean) -> Unit,
+) {
+    val factory = remember(board, state.unattended) { KanbanFactory(board.allTasks, state.unattended) }
+    val stages = FactoryStage.entries.mapNotNull { s -> factory.stages[s]?.takeIf { it.isNotEmpty() }?.let { s to it } }
+    LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(bottom = net.sitekings.hermeshq.ui.TabBarClearance)) {
+        item(key = "pace") { FactoryPace(factory) }
+        stages.forEach { (stage, rows) ->
+            item(key = "stage-${stage.name}") { FactoryHeading(stage, rows.size) }
+            itemsIndexed(rows, key = { _, t -> "${state.effectiveSlug}:${t.id}" }) { index, t -> row(t, index == rows.lastIndex) }
+        }
+        val note = when {
+            factory.earlier > 0 -> "${factory.earlier} finished earlier. They’re under Done on the board."
+            stages.isNotEmpty() -> null
+            query.isNotBlank() -> "No Results for “${query.trim()}”"
+            else -> "No tasks yet. Add one and a bot can start on it."
+        }
+        note?.let {
+            item(key = "note") {
+                Text(it, fontSize = 13.sp, color = LocalChatColors.current.secondaryText, textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 16.dp))
+            }
+        }
     }
 }
 
@@ -475,6 +514,7 @@ private fun TaskRow(
     state: KanbanStore.State,
     fallbackName: String,
     last: Boolean,
+    lines: List<KanbanModel.MetaBit>,
     open: () -> Unit,
     move: (String) -> Unit,
     assign: (String) -> Unit,
@@ -512,6 +552,12 @@ private fun TaskRow(
                         },
                         fontSize = 13.sp, color = colors.secondaryText,
                     )
+                    lines.forEach { line ->
+                        Text(
+                            line.text, fontSize = 13.sp, color = if (line.alert) colors.danger else colors.secondaryText,
+                            fontWeight = if (line.alert) FontWeight.SemiBold else FontWeight.Normal,
+                        )
+                    }
                 }
                 if (task.status == "done") {
                     Column(horizontalAlignment = Alignment.End) {
@@ -599,6 +645,7 @@ private fun HowKanbanWorks(dismiss: () -> Unit) {
                         Text("${KanbanModel.label(s)}: ${KanbanModel.statusHelp[s]}", fontSize = 14.sp)
                     }
                 }
+                Text("Factory shows the same tasks as a build line, with quiet workers, failures and how long work usually takes.", fontSize = 14.sp)
                 Text("Hold a task for Move To, Assign To and Delete.", color = LocalChatColors.current.secondaryText, fontSize = 14.sp)
             }
         },
