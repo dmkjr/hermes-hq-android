@@ -8,6 +8,8 @@ version section, then run `tools/publish-update.sh`.
 
 ## [Unreleased]
 
+## [0.4.29] - 2026-12-27
+
 ### Added
 
 - Open Inbox from More or Jobs to filter scheduled deliveries, mark them read or unread, and opt into alerts for a connected bot.
