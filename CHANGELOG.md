@@ -8,6 +8,16 @@ version section, then run `tools/publish-update.sh`.
 
 ## [Unreleased]
 
+### Added
+
+- In Settings → Chat, turn on Suggest Next Message to see an optional follow-up from Hermes. Tap it or press Tab or Right Arrow to edit it before sending. Suggestions start off.
+
+### Fixed
+
+- An open Tasks list refreshes when the HQ push add-on reports edits from another device, even during a refresh.
+- History refreshes keep unconfirmed messages visible until a stored send ID matches. A combined queue entry can confirm several sends.
+- Token Usage and Usage & Limits distinguish missing readings from zero, identify dated readings, and avoid applying one login’s usage to another.
+
 ## [0.4.29] - 2026-12-27
 
 ### Added

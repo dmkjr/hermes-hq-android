@@ -123,7 +123,7 @@ fun hubSections(model: AppModel, toolRows: List<String>, st: MoreState.State, st
     val insights = buildList {
         if ("command-center" !in missing) add(HubRow("command-center", "Status & Maintenance", g("gauge.with.dots.needle.67percent"), c(0xFF636366), "command-center",
             value = statusWords, keywords = listOf("command center", "system", "status", "maintenance", "logs", "doctor", "restart", "update")))
-        if ("usage" !in missing) add(HubRow("usage", "Usage", g("chart.bar.fill"), c(0xFF0A84FF), "usage", keywords = listOf("usage", "tokens", "cost", "spend", "analytics")))
+        if ("usage" !in missing) add(HubRow("usage", "Token Usage", g("chart.bar.fill"), c(0xFF0A84FF), "usage", keywords = listOf("usage", "tokens", "cost", "spend", "analytics")))
         if ("spawn-tree" !in missing) add(HubRow("spawn-tree", "Spawn Tree", g("point.3.connected.trianglepath.dotted"), c(0xFF00A2B8), "spawn-tree",
             keywords = listOf("subagents", "agents", "helpers", "delegation")))
         if ("star-map" !in missing) add(HubRow("star-map", "Star Map", g("sparkles"), c(0xFF8E5CD9), "star-map", keywords = listOf("memory", "graph", "skills", "learning")))

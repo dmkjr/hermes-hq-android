@@ -4,7 +4,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
@@ -27,7 +26,8 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class ChangeEventsTest {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val job = SupervisorJob()
+    private val scope = CoroutineScope(job + Dispatchers.Default)
     @After fun tearDown() = scope.cancel()
     private fun obj(s: String) = HermesJson.parseToJsonElement(s) as JsonObject
 
@@ -37,10 +37,35 @@ class ChangeEventsTest {
         assertEquals(setOf("atlas", "nova"), projectsAffected(obj("""{"profiles":[" atlas ",""],"profile_seqs":{"nova":4},"broadcast_id":"b1"}""")))
     }
 
-    @Test fun tasksChangedReadsTheListAgain() = runBlocking {
-        val store = TasksStore(TasksApi(GatewayHttp(DemoGateway.account(), onAccountChanged = {}, onRejected = {})), scope)
-        store.tasksChanged(); store.tasksChanged() // coalesced into one read
-        withTimeout(10_000) { store.state.first { it.loaded } }
-        assertTrue(store.state.value.tasks.isNotEmpty())
+    @Test fun taskChangesReadTheSharedListAcrossClients() = runBlocking {
+        val gateway = DemoGateway()
+        fun client() = TasksApi(GatewayHttp(DemoGateway.account(), {}, {}, gateway))
+        val store = TasksStore(client(), scope)
+        val other = client()
+        suspend fun changed(type: String) {
+            store.onGatewayEvent(type)
+            store.onGatewayEvent(type)
+            // One read per burst, including when both clients send multiple notifications.
+            withTimeout(10_000) { job.children.single().join() }
+        }
+
+        store.onGatewayEvent("projects.changed")
+        store.onGatewayEvent("plugin.other.tasks.changed")
+        assertTrue(job.children.none())
+
+        store.reload()
+        assertTrue(store.state.value.loaded)
+        val made = other.create(TasksStore.newTaskFields("Shared checklist", "", null, null))
+        assertTrue(store.state.value.tasks.none { it.id == made.id })
+        changed("plugin.hermes-hq-push.tasks.changed")
+        assertTrue(store.state.value.tasks.any { it.id == made.id })
+
+        other.delete(made.id)
+        changed("tasks.changed")
+        assertTrue(store.state.value.tasks.none { it.id == made.id })
+
+        val offline = other.create(TasksStore.newTaskFields("Added while disconnected", "", null, null))
+        changed("gateway.ready")
+        assertTrue(store.state.value.tasks.any { it.id == offline.id })
     }
 }

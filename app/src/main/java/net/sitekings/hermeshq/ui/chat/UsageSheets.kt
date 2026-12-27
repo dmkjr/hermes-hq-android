@@ -77,6 +77,7 @@ fun UsageLimitsSheet(chat: ChatSession, onDismiss: () -> Unit) {
     var usage by remember { mutableStateOf<SessionUsage?>(null) }
     var credits by remember { mutableStateOf<List<String>>(emptyList()) }
     var report by remember { mutableStateOf<UsageRead<Map<String, UsageBalance>>>(UsageRead.NotAsked) }
+    var routerSpend by remember(chat) { mutableStateOf<String?>(null) }
     var billing by remember { mutableStateOf<UsageRead<JsonElement>>(UsageRead.NotAsked) }
     var showQuiet by remember { mutableStateOf(false) }
 
@@ -105,6 +106,7 @@ fun UsageLimitsSheet(chat: ChatSession, onDismiss: () -> Unit) {
                 report = UsageRead.Pending
                 report = try {
                     val out = chat.sessionCall("slash.exec", 45_000) { put("command", "usage") }.asObj()?.str("output") ?: ""
+                    routerSpend = UsageLimitsModel.routerSpend(out)
                     UsageRead.Done(UsageLimitsModel.reportedBalances(out))
                 } catch (e: Exception) { UsageRead.Failed(why(e)) }
             }
@@ -118,17 +120,33 @@ fun UsageLimitsSheet(chat: ChatSession, onDismiss: () -> Unit) {
         }
     }
 
+    var now by remember(chat) { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(chat, providers) {
+        val readings = providers.orEmpty().flatMap { listOfNotNull(it.usage?.lastKnown) + it.seen.values }
+        now = System.currentTimeMillis()
+        while (true) {
+            val deadline = readings.flatMap { reading ->
+                listOf(reading.expiresAt) + reading.windows.mapNotNull { it.resetsAt }
+            }.filter { it > now }.minOrNull() ?: break
+            delay((deadline - now).coerceAtMost(60_000L))
+            now = System.currentTimeMillis()
+        }
+    }
+
     HQSheet(onDismissRequest = onDismiss) {
         SheetHeader("Usage & Limits", onDismiss)
-        UsageLimitsModel.freshness(updatedAt, System.currentTimeMillis(), offline)?.let {
+        UsageLimitsModel.freshness(updatedAt, now, offline)?.let {
             Text(it, style = HQType.footnote, color = HQColors.label2, modifier = Modifier.align(Alignment.CenterHorizontally))
         }
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 16.dp)) {
             val all = providers
             val currentProvider = state.model.provider
-            val blocks = all?.let { UsageLimitsModel.blocks(it, currentProvider) } ?: emptyList()
+            val blocks = all?.let { UsageLimitsModel.blocks(it, currentProvider, now) } ?: emptyList()
             UsageLimitsModel.headline(blocks)?.let { (block, gauge) ->
                 ShelfGroup("At a Glance") { GaugeRow(gauge, subtitle = listOfNotNull(block.title, block.account).joinToString(" · ")) }
+            }
+            if (all != null && UsageLimitsModel.routerEligible(all, currentProvider)) {
+                routerSpend?.let { amount -> ShelfGroup("OpenRouter") { Message(amount) } }
             }
             if (credits.isNotEmpty()) ShelfGroup("Credits") {
                 credits.forEachIndexed { i, line ->

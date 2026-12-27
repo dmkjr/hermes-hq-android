@@ -167,10 +167,21 @@ class TasksStore(private val api: TasksApi, private val scope: CoroutineScope) {
 
     private var changedJob: kotlinx.coroutines.Job? = null
 
-    /** A live `tasks.changed` (another device or a bot edited the list): read again, at most once a second (iOS). */
-    fun tasksChanged() {
+    private var changePending = false
+
+    /** The gateway and push add-on both invalidate the shared list. Only a fresh read supplies its contents. */
+    fun onGatewayEvent(type: String) {
+        if (type != "tasks.changed" && type != "plugin.hermes-hq-push.tasks.changed" && type != "gateway.ready") return
+        changePending = true
         if (changedJob?.isActive == true) return
-        changedJob = scope.launch { kotlinx.coroutines.delay(1_000); reload() }
+        changedJob = scope.launch {
+            do {
+                kotlinx.coroutines.delay(1_000)
+                // Coalesce bursts but keep changes that arrive while the previous read is in flight.
+                changePending = false
+                reload()
+            } while (changePending)
+        }
     }
 
     suspend fun reload() {

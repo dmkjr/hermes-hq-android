@@ -436,15 +436,15 @@ fun UsageScreen(model: AppModel, onBack: () -> Unit) {
             if (MoreWire.isMissingRoute(e)) MoreState.forModel(model)?.markMissing("usage", true)
         }
     }
-    MorePage("Usage", onBack) {
+    MorePage("Token Usage", onBack) {
         Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(7, 30, 90).forEach { d -> HQChip("${d}d", d == days) { if (d != days) { days = d; report = null; failed = null } } }
         }
         val r = report
         when {
-            r == null && failed != null -> FailedState("Couldn’t Load Usage", "Usage", failed!!) { failed = null; gen++ }
+            r == null && failed != null -> FailedState("Couldn’t Load Token Usage", "Token Usage", failed!!) { failed = null; gen++ }
             r == null -> PageState("Loading…", spinner = true)
-            r.isEmpty -> PageState("No Usage Yet", "Chats with your bots show up here.")
+            r.isEmpty -> PageState("No Token Usage Yet", "Chats with your bots show up here.")
             else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = TabBarClearance)) {
                 item { UsageSummary(r) }
                 if (r.models.isNotEmpty()) item {

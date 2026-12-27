@@ -682,7 +682,7 @@ class DemoGateway internal constructor(scheduleSeededHero: (Long, () -> Unit) ->
     private fun stream(chatId: String, turn: Int, text: String) {
         val rid = runtime(chatId)
         var at = THINK_MS
-        later(at) { if (live(chatId, turn)) emit("message.start", rid) }
+        later(at) { if (live(chatId, turn)) emit("message.start", rid, buildJsonObject { put("turn_id", "demo-$turn") }) }
         Regex("""\S+\s*""").findAll(text).forEach { m ->
             at += WORD_MS
             later(at) {
@@ -719,6 +719,10 @@ class DemoGateway internal constructor(scheduleSeededHero: (Long, () -> Unit) ->
         helpers?.mapNotNull { it.asObj() }?.forEach { emit("subagent.complete", rid, it) }
         emit("message.complete", rid, buildJsonObject { put("text", text); put("row_id", row.long("row_id") ?: 0) })
         // This is a turn heartbeat; info(c)'s bot defaults would overwrite the model picked in the chat.
+        if (turn > 0) emit("prompt.suggestion", rid, buildJsonObject {
+            put("turn_id", "demo-$turn")
+            put("text", "What would you do next?")
+        })
         emit("session.info", rid, buildJsonObject { put("running", false) })
         emit("sessions.changed", "")
     }

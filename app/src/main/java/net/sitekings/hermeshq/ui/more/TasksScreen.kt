@@ -185,9 +185,8 @@ fun TasksScreen(model: AppModel, onBack: () -> Unit, openChat: (String, String, 
     val scope = rememberCoroutineScope()
     val store = remember(http) { TasksStore(TasksApi(http), scope) }
     LaunchedEffect(store) { store.reload() }
-    // Another device or a bot changed the list (`tasks.changed`), or the gateway came back: read it again.
     LaunchedEffect(store, model.connection) {
-        model.connection?.events?.collect { e -> if (e.type == "tasks.changed" || e.type == "gateway.ready") store.tasksChanged() }
+        model.connection?.events?.collect { e -> store.onGatewayEvent(e.type) }
     }
     val stack = remember { mutableStateListOf<TasksRoute>(TasksRoute.Overview) }
     fun push(r: TasksRoute) { stack.add(r) }

@@ -19,6 +19,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -51,10 +52,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.serialization.json.JsonObject
 import net.sitekings.hermeshq.chat.ChatSession
 import net.sitekings.hermeshq.chat.SendMode
 import net.sitekings.hermeshq.chat.TranscriptCache
 import net.sitekings.hermeshq.demo.DemoGateway
+import net.sitekings.hermeshq.demo.DemoState
+import net.sitekings.hermeshq.net.GatewayEvent
+import net.sitekings.hermeshq.net.HermesJson
 import net.sitekings.hermeshq.net.GatewayConnection
 import net.sitekings.hermeshq.net.GatewayHttp
 import net.sitekings.hermeshq.settings.ComposerStyle
@@ -89,13 +94,32 @@ class ComposerParityTest {
 
     private fun show(
         sendOnEnter: Boolean = true, voice: Boolean = false, fontScale: Float = 1f,
-        style: ComposerStyle = ComposerStyle.COMPACT, withTranscript: Boolean = false,
+        style: ComposerStyle = ComposerStyle.COMPACT, withTranscript: Boolean = false, suggestions: Boolean = false,
     ) {
-        // Presentation only: an unopened offline demo session and callbacks recording local actions.
+        // The suggestion case opens the built-in demo. Every send callback only records local actions.
         val http = GatewayHttp(DemoGateway.account(), onAccountChanged = {}, onRejected = {})
-        val conn = GatewayConnection(http, scope, defaultProfile = { "default" })
-        val chat = ChatSession("example-chat", "default", "Juniper", conn,
-            TranscriptCache(File(rule.activity.cacheDir, "composer-parity")), scope)
+        // Robolectric pauses the main looper during waitUntil. Drive the demo socket independently.
+        val gatewayScope = if (suggestions) CoroutineScope(scope.coroutineContext + Dispatchers.Default.limitedParallelism(1)) else scope
+        val conn = GatewayConnection(http, gatewayScope, defaultProfile = { "default" })
+        val chat = ChatSession(if (suggestions) DemoState.ATLAS_CHAT else "example-chat", "default", "Juniper", conn,
+            TranscriptCache(File(rule.activity.cacheDir, "composer-parity")), gatewayScope)
+        if (suggestions) {
+            rule.runOnIdle { conn.start() }
+            rule.waitUntil(10_000) { conn.link.value == GatewayConnection.Link.Ready }
+            rule.runOnIdle { chat.open() }
+            rule.waitUntil(10_000) { chat.runtimeId != null && !chat.state.value.loading }
+            rule.runOnIdle {
+                fun event(type: String, json: String, runtime: String = chat.runtimeId!!) {
+                    chat.deliverForTests(GatewayEvent(type, runtime, HermesJson.parseToJsonElement(json) as JsonObject, null))
+                }
+                event("message.start", """{"turn_id":"turn-a"}""")
+                event("message.complete", """{"text":"Two options."}""")
+                event("prompt.suggestion", """{"turn_id":"turn-a","text":"Wrong bot"}""", "other-session")
+                assertEquals(null, chat.state.value.offeredSuggestion)
+                event("prompt.suggestion", """{"turn_id":"turn-a","text":"Choose one"}""")
+                assertEquals("Choose one", chat.state.value.offeredSuggestion)
+            }
+        }
         val slots = if (voice) ChatSlots(
             composerButtons = { _, hasWords ->
                 // The voice layer owns real recording. This verifies the layout and replacement contract of its slot.
@@ -117,11 +141,13 @@ class ComposerParityTest {
                     LocalDensity provides Density(LocalDensity.current.density, fontScale),
                 ) {
                     val composer: @Composable () -> Unit = {
+                        val ui by chat.state.collectAsState()
                         ChatComposer(
                             chat, draft, "Juniper", busy, sendOnEnter, attached, ready,
                             onPlus = { adds++ }, onSend = { sent.add(it) }, onStop = { stops++; busy = false },
                             onSaveEdit = { saves++ }, onCancelEdit = {}, onPickCommand = { _, _ -> },
                             defaultMode = SendMode.QUEUE, style = style, modelPill = "Example model name that needs room",
+                            suggestion = ui.offeredSuggestion.takeIf { suggestions },
                         )
                     }
                     if (withTranscript) {
@@ -144,6 +170,35 @@ class ComposerParityTest {
 
     private fun control(label: String) = rule.onNodeWithContentDescription(label)
     private fun entry() = control("Message")
+
+    @Test fun suggestionOnlyFillsAnEmptyDraftAndDoesNotSend() {
+        show(suggestions = true)
+        val use = control("Use suggestion: Choose one")
+        use.assertIsDisplayed()
+        control("Send").assertIsNotEnabled()
+        rule.runOnIdle { attached = true }
+        use.assertDoesNotExist()
+        rule.runOnIdle { attached = false; draft.set(" ") }
+        use.assertDoesNotExist()
+        rule.runOnIdle { draft.set("") }
+        use.performClick()
+        rule.runOnIdle {
+            assertEquals("Choose one", draft.text)
+            assertTrue(sent.isEmpty())
+            draft.set("")
+        }
+        use.assertDoesNotExist()
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun plainTabFillsTheDraftWithoutSending() {
+        show(suggestions = true)
+        entry().performClick().performKeyInput { pressKey(Key.Tab) }
+        rule.runOnIdle {
+            assertEquals("Choose one", draft.text)
+            assertTrue(sent.isEmpty())
+        }
+    }
 
     @Test fun idleTalkAndMicGiveWayToBusyStopAndTypedSend() {
         show(voice = true)

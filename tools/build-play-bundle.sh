@@ -6,6 +6,7 @@
 # with Play App Signing this key is the upload key.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+bash "$ROOT/scripts/review-upstream.sh"
 PROPS="${HQ_RELEASE_PROPERTIES:-$HOME/private_keys/hq-android-release.properties}"
 export JAVA_HOME="${JAVA_HOME:-/opt/homebrew/opt/openjdk@17}"
 VERSION_CODE=$(( ($(date -u +%s) - 1767225600) / 60 ))

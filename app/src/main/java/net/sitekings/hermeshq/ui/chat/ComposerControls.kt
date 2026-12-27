@@ -84,13 +84,22 @@ internal fun Modifier.composerCapsule(): Modifier {
 internal fun ComposerEntry(
     state: ComposerState, modifier: Modifier, placeholder: String, sendOnEnter: Boolean,
     busy: Boolean, defaultMode: SendMode, onSubmit: (SendMode) -> Unit,
+    suggestion: String? = null, onAccept: () -> Unit = {}, onDismiss: () -> Unit = {},
 ) {
     BasicTextField(
         state.field, { state.field = it },
         modifier = modifier.heightIn(min = 48.dp, max = 148.dp)
             .semantics { contentDescription = "Message" }
             .onPreviewKeyEvent { event ->
-                if (event.type != KeyEventType.KeyDown || (event.key != Key.Enter && event.key != Key.NumPadEnter)) {
+                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                if (suggestion != null && state.text.isEmpty() && state.field.composition == null &&
+                    !event.isShiftPressed && !event.isAltPressed && !event.nativeKeyEvent.isCtrlPressed && !event.nativeKeyEvent.isMetaPressed) {
+                    when (event.key) {
+                        Key.Tab, Key.DirectionRight -> { onAccept(); return@onPreviewKeyEvent true }
+                        Key.Escape -> { onDismiss(); return@onPreviewKeyEvent true }
+                    }
+                }
+                if (event.key != Key.Enter && event.key != Key.NumPadEnter) {
                     return@onPreviewKeyEvent false
                 }
                 val field = state.field
@@ -131,8 +140,9 @@ internal fun ComposerEntry(
         decorationBox = { inner ->
             Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp), Alignment.CenterStart) {
                 if (state.text.isEmpty()) Text(
-                    placeholder, modifier = Modifier.clearAndSetSemantics { }, style = HQType.body,
-                    color = lerp(HQColors.label2, HQColors.label, 0.45f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    suggestion ?: placeholder, modifier = Modifier.clearAndSetSemantics { }, style = HQType.body,
+                    color = lerp(HQColors.label2, HQColors.label, 0.45f),
+                    maxLines = if (suggestion == null) 1 else 3, overflow = TextOverflow.Ellipsis,
                 )
                 inner()
             }

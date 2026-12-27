@@ -6,6 +6,7 @@ set -euo pipefail
 TAG="${1:?usage: github-release.sh <tag> <apk>}"
 APK="${2:?usage: github-release.sh <tag> <apk>}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+bash "$ROOT/scripts/review-upstream.sh"
 VERSION="${TAG#v}"
 REPO="${GITHUB_REPO:-dmkjr/hermes-hq-android}"
 

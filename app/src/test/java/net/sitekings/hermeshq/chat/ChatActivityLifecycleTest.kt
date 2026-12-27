@@ -19,6 +19,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import net.sitekings.hermeshq.model.ChatMessage
 import net.sitekings.hermeshq.model.Part
 import net.sitekings.hermeshq.net.GatewayAccount
 import net.sitekings.hermeshq.net.GatewayConnection
@@ -68,14 +69,15 @@ class ChatActivityLifecycleTest {
         gateway.server.shutdown()
     }
 
-    private suspend fun open(waitForHistory: Boolean = true) {
+    private suspend fun open(waitForHistory: Boolean = true, cached: List<ChatMessage> = emptyList()) {
         gateway.server.start()
         val http = GatewayHttp(GatewayAccount(gateway.server.url("/").toString().trimEnd('/'), "fixture"), {}, {})
         conn = GatewayConnection(http, scope, defaultProfile = { PROFILE })
         conn.start()
         assertTrue(conn.awaitReady(TIMEOUT))
-        chat = ChatSession("stored", PROFILE, "Fixture chat", conn,
-            TranscriptCache(Files.createTempDirectory("activity-lifecycle").toFile()), scope)
+        val cache = TranscriptCache(Files.createTempDirectory("activity-lifecycle").toFile())
+        if (cached.isNotEmpty()) cache.write(http.account.key, PROFILE, "stored", cached)
+        chat = ChatSession("stored", PROFILE, "Fixture chat", conn, cache, scope)
         withContext(chatThread) { chat.open() }
         if (!waitForHistory) return
         state { !it.loading }
@@ -94,6 +96,20 @@ class ChatActivityLifecycleTest {
         val live = state { it.messages.any { m -> m.hasTools } }
         assertTrue(live.busy)
         assertTrue(live.tool("call").running)
+    }
+
+    @Test fun reopeningRetainsUnconfirmedSendUntilTheGatewayReturnsItsId() = runBlocking {
+        val local = ChatMessage("local", ChatMessage.Role.USER, listOf(Part.Text("Repeat")),
+            submissionId = "hq-first", unconfirmed = true)
+        gateway.history = """{"messages":[{"role":"user","row_id":12,"content":"Repeat","input_id":"different"}]}"""
+        open(cached = listOf(local))
+        assertEquals(listOf("stored-row-12-user", "local"), chat.messages.map { it.id })
+        gateway.history = """{"messages":[{"role":"user","row_id":13,"content":"Combined",
+            "display_metadata":{"submission_ids":["other","first"]}}]}"""
+        withContext(chatThread) { chat.refreshTail() }
+        val confirmed = state { ui -> ui.messages.any { it.rowId == 13L } }
+        assertFalse(confirmed.messages.any { it.unconfirmed })
+        assertTrue(confirmed.messages.any { it.text == "Combined" })
     }
 
     @Test fun delayedHistoryCannotApplyAnIdleSnapshotOverALaterLiveTool() = runBlocking {

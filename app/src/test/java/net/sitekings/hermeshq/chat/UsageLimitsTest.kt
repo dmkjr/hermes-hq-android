@@ -59,6 +59,57 @@ class UsageLimitsTest {
         assertTrue(UsageLimitsModel.worthAskingAgain(rows))
     }
 
+    @Test fun knownReasonsExplainMissingMetersAndSkipRetries() {
+        val rows = catalog("""{"providers":[
+          {"slug":"openrouter","models":["r"],"usage_note":"rejected"},
+          {"slug":"anthropic","models":["a"],"usage_note":"after_reply","usage":{"windows":[]}},
+          {"slug":"zai","models":["z"],"usage_note":"unsupported"},
+          {"slug":"other","usage_note":"unknown"},
+          {"slug":"active","usage_note":"failed","usage":{"windows":[{"label":"Week","used_percent":40}]}}]}""")
+        val blocks = UsageLimitsModel.blocks(rows, "active", now)
+        assertEquals(listOf(emptyList(), listOf("Key or sign-in rejected"), listOf("Shows after the next reply")), blocks.map { it.notes })
+        assertEquals("60% left", blocks.first().gauges.single().leftText)
+        assertEquals(listOf("Doesn’t report limits"), UsageLimitsModel.blocks(rows, "zai", now).first().notes)
+        assertFalse(UsageLimitsModel.worthAskingAgain(rows))
+        assertTrue(UsageLimitsModel.worthAskingAgain(catalog("""{"providers":[{"slug":"other","models":["m"]}]}""")))
+    }
+
+    @Test fun datedMetersExpireAndStayWithTheirLogin() {
+        val old = """{"as_of":"2026-10-30T10:00:00Z","expires_at":"2026-10-30T13:00:00Z",
+            "windows":[{"label":"Week","used_percent":30}]}"""
+        val rows = catalog("""{"providers":[
+          {"slug":"anthropic","usage_note":"after_reply","usage":{"unavailable":true,"last_known":$old}},
+          {"slug":"pool","usage_seen":{"one":$old,"bad":3},"usage":{"accounts":[
+              {"id":"one","label":"Work","state":"unknown"},{"id":"two","label":"Home","state":"unknown"},
+              {"id":"three","label":"Studio","state":"ready","windows":[{"label":"Day","used_percent":80}]}]}},
+          {"slug":"fresh","usage":{"last_known":$old,"windows":[{"label":"Day","used_percent":50}]}}]}""")
+        val blocks = UsageLimitsModel.blocks(rows, "anthropic", now)
+        assertEquals(listOf("Last read 2h ago · updates with the next reply"), blocks.first().notes)
+        assertEquals(listOf("Last read 2h ago"), blocks.single { it.account == "Work" }.notes)
+        assertEquals(listOf("70% left", "70% left", "20% left", "50% left"), blocks.flatMap { it.gauges }.map { it.leftText })
+        assertNull(UsageLimitsModel.headline(blocks))
+        val later = UsageLimitsModel.blocks(rows, "anthropic", now + 3_600_000)
+        assertEquals(listOf("Usage temporarily unavailable"), later.first().notes)
+        assertEquals(listOf("20% left", "50% left"), later.flatMap { it.gauges }.map { it.leftText })
+    }
+
+    @Test fun portalAliasAndRouterSpending() {
+        val rows = catalog("""{"providers":[{"slug":"nous-portal","models":["m"]}]}""")
+        val billing = UsageRead.Done(HermesJson.parseToJsonElement("""{"logged_in":true,"balance_display":"$4.20"}"""))
+        val portal = UsageLimitsModel.balanceRows(rows, emptyList(), "nous-portal", UsageRead.NotAsked, billing, false)
+        assertEquals("$4.20", portal.single().value)
+        val router = catalog("""{"providers":[{"slug":"openrouter","models":["demo"]}]}""")
+        assertTrue(UsageLimitsModel.routerEligible(router, "openrouter"))
+        assertFalse(UsageLimitsModel.routerEligible(router + router, "openrouter"))
+        assertFalse(UsageLimitsModel.routerEligible(router, "other"))
+        assertFalse(UsageLimitsModel.routerEligible(listOf(router.single().copy(userDefined = true)), "openrouter"))
+        val report = "Provider: openrouter\nCredits balance: $1,234.50\nAPI key usage: $1,000.00 total • $12.34 today"
+        assertEquals(UsageBalance.Amount("$1,234.50"), UsageLimitsModel.reportedBalances(report)["openrouter"])
+        assertEquals("$1,000.00 spent on this key • $12.34 today", UsageLimitsModel.routerSpend(report))
+        assertNull(UsageLimitsModel.routerSpend("$report extra"))
+        assertNull(UsageLimitsModel.routerSpend("$report\nProvider: other"))
+    }
+
     @Test fun paceWarnsOnlyOnAClearMiss() {
         val week = 7 * 86_400_000L
         // Half the week gone, 80% used: runs out well before it resets.

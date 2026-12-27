@@ -243,6 +243,7 @@ class ChatLookTest {
         assertEquals(MessageColour.Theme, prefs.messageColour.value)
         assertEquals(ThinkingDrive.LIGHTSPEED, prefs.thinkingDrive.value)
         assertEquals(ComposerStyle.COMPACT, prefs.composerStyle.value)
+        assertFalse(prefs.suggestNextMessage.value)
         assertEquals(LinkBrowser.IN_APP, prefs.linkBrowser.value)
         assertEquals(ChatSwipeLeft.CHATS, prefs.chatSwipeLeft.value)
         assertEquals(SendWhileBusy.AUTO, prefs.sendWhileBusy.value)
@@ -252,6 +253,7 @@ class ChatLookTest {
 
     @Test fun settingsPersistUnderUpstreamKeys() {
         prefs.setBubbleCorners(40); prefs.setBubbleStyle(BubbleStyle.GLASS); prefs.setThinkingDrive(ThinkingDrive.AFTERBURNER)
+        prefs.setSuggestNextMessage(true)
         prefs.setComposerStyle(ComposerStyle.CLASSIC); prefs.setLinkBrowser(LinkBrowser.SYSTEM); prefs.setChatSwipeLeft(ChatSwipeLeft.THREADS)
         prefs.setSendWhileBusy(SendWhileBusy.QUEUE); prefs.setRememberFlash(true)
         prefs.setMessageColour(MessageColour.Preset(MessageColourPreset.TEAL))
@@ -264,10 +266,13 @@ class ChatLookTest {
         assertEquals(BubbleStyle.GLASS, again.bubbleStyle.value)
         assertEquals(ThinkingDrive.AFTERBURNER, again.thinkingDrive.value)
         assertEquals(ComposerStyle.CLASSIC, again.composerStyle.value)
+        assertTrue(sp.getBoolean("hqn.suggestNextMessage", false))
+        assertTrue(again.suggestNextMessage.value)
         assertEquals(ChatSwipeLeft.THREADS, again.chatSwipeLeft.value)
         assertTrue(again.rememberFlash.value)
         assertEquals(MessageColour.Preset(MessageColourPreset.TEAL), again.messageColour.value)
         again.resetAll()
+        assertFalse(again.suggestNextMessage.value)
         assertEquals(18, again.bubbleCorners.value); assertEquals(SendWhileBusy.AUTO, again.sendWhileBusy.value)
     }
 

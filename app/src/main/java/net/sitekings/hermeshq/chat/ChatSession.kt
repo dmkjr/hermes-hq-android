@@ -84,7 +84,14 @@ class ChatSession(
         val serverQueue: List<ServerQueued> = emptyList(),
         /** [authority] The gateway's queue is held (after Stop): Resume sends it on. */
         val serverQueueHeld: Boolean = false,
-    )
+        /** Ephemeral gateway hint. Never part of the transcript or the draft until accepted. */
+        val suggestion: String? = null,
+    ) {
+        val offeredSuggestion: String? get() = suggestion?.takeUnless {
+            loading || loadError != null || busy || queued.isNotEmpty() || serverQueue.isNotEmpty() ||
+                queuePaused || serverQueueHeld || draftReturn != null || screenAsk != null
+        }
+    }
 
     /** What a typed command asks the screen to open. */
     sealed class ScreenAsk {
@@ -107,9 +114,14 @@ class ChatSession(
     internal val attachment: StateFlow<Attachment?> = _attachment
     private var processRecoveryEpoch: Int? = null
 
+    private val suggestions = PromptSuggestion()
+
     @Volatile var runtimeId: String? = null
         private set(value) {
-            if (field != value) _attachment.value = null
+            if (field != value) {
+                _attachment.value = null
+                dismissSuggestion()
+            }
             field = value
         }
 
@@ -192,7 +204,12 @@ class ChatSession(
     val online: Boolean get() = conn.link.value == GatewayConnection.Link.Ready
 
     private fun setMessages(list: List<ChatMessage>) {
-        _state.value = _state.value.copy(messages = list)
+        _state.value = _state.value.copy(messages = list, suggestion = suggestions.keepFor(list))
+    }
+
+    fun dismissSuggestion() {
+        suggestions.clear()
+        if (_state.value.suggestion != null) _state.value = _state.value.copy(suggestion = null)
     }
 
     private fun publish() {
@@ -300,7 +317,9 @@ class ChatSession(
         val freshRows = fresh.flatMap { listOfNotNull(it.rowId, it.reactionRow) }.toSet()
         val firstFreshRow = fresh.firstNotNullOfOrNull { it.rowId }
         val olderKept = if (firstFreshRow == null) emptyList() else shown.filter { it.rowId != null && it.rowId < firstFreshRow && it.id !in freshIds }
+        val received = fresh.flatMapTo(mutableSetOf()) { it.receivedSubmissions }
         val liveTail = shown.filter {
+            if (it.unconfirmed && it.role == Role.USER) return@filter it.needsDeliveryReview(received)
             val addedOrUpdated = beforeHistory != null && beforeHistory[it.id] != it && it !in olderKept
             ((it.rowId == null && (it.pending || busy)) || addedOrUpdated) &&
                 it.id !in freshIds && (it.rowId == null || it.rowId !in freshRows) &&
@@ -447,6 +466,7 @@ class ChatSession(
     /** After a reconnect: re-attach (warm activate, else cold resume). Without it no live events arrive. */
     private suspend fun rebind() {
         if (isAttached(attachment.value)) return
+        dismissSuggestion()
         _attachment.value = null
         val epoch = conn.socketEpoch
         val rid = runtimeId
@@ -561,6 +581,7 @@ class ChatSession(
 
     private fun submitHidden(text: String, queued: Boolean) {
         // A hidden send starts a new turn even before the gateway emits a live event.
+        dismissSuggestion()
         turnRevision++
         heartbeatSettledStreamId = null
         sealLive()
@@ -575,7 +596,7 @@ class ChatSession(
             try {
                 val rid = runtimeId ?: resume().str("session_id") ?: throw GatewayError("gateway-error", "Couldn't attach to this chat.")
                 if (stopEpoch != epoch) { busy = false; awaitingResponse = false; watchdog?.cancel(); publish(); return@launch }
-                submitWithRetry(runtimeId ?: rid, text, queued, buildJsonObject { put("display_kind", HIDDEN_KIND) })
+                submitWithRetry(runtimeId ?: rid, text, queued, AuthorityWire.newSubmissionId(), buildJsonObject { put("display_kind", HIDDEN_KIND) })
             } catch (e: RpcTransportException) {
                 // It may have gone out: Hermes runs it anyway (never resend).
             } catch (e: Exception) {
@@ -631,6 +652,7 @@ class ChatSession(
     private fun submit(text: String, queued: Boolean, items: List<DraftAttachment> = emptyList(), rewind: Rewind? = null, voice: VoiceSend? = null, display: String? = null) { // [voice] voice; [page-talk] display
         turnRevision++
         heartbeatSettledStreamId = null
+        val submissionId = AuthorityWire.newSubmissionId()
         val localId = "user-${System.currentTimeMillis()}-${Random.nextInt(0, 999_999)}"
         sealLive()
         val shown = display ?: if (items.isEmpty()) text else AttachmentSender.bubbleText(text, items)
@@ -698,7 +720,7 @@ class ChatSession(
                     if (voice.interrupted) put("interrupted", true) // [voice] 3x-talk §3.6
                     voice.voiceContext?.let { put("surface", "voice-live"); put("voice_context", net.sitekings.hermeshq.voice.LiveVoiceWire.voiceContext(it)) } // [live voice]
                 } else rewind?.params
-                val result = submitWithRetry(runtimeId ?: rid, promptText, queued, extra) { newRid ->
+                val result = submitWithRetry(runtimeId ?: rid, promptText, queued, submissionId, extra) { newRid ->
                     val s = sent ?: return@submitWithRetry
                     center?.reattachPhotos(s, newRid, profile)?.let { reason -> throw GatewayError("attach-refused", reason) }
                 }
@@ -713,7 +735,8 @@ class ChatSession(
                 voice?.onDone?.invoke(null) // [voice]
             } catch (e: RpcTransportException) {
                 // Never auto-resend: the turn may be running. Mark the bubble and let the person check.
-                setMessages(messages.map { if (it.id == localId) it.copy(unconfirmed = true) else it })
+                setMessages(messages.map { if (it.id == localId) it.copy(unconfirmed = true, submissionId = submissionId) else it })
+                saveCache()
                 _state.value = _state.value.copy(notice = "Delivery unconfirmed. Check the chat before sending again.")
                 voice?.onDone?.invoke(null) // [voice]
             } catch (e: Exception) {
@@ -741,13 +764,12 @@ class ChatSession(
     }
 
     private suspend fun submitWithRetry(
-        rid0: String, text: String, queued: Boolean, extra: JsonObject? = null,
+        rid0: String, text: String, queued: Boolean, submissionId: String, extra: JsonObject? = null,
         afterResume: suspend (String) -> Unit = {},
     ): JsonElement {
         var rid = rid0
         var resumed = false
         val busyDeadline = System.currentTimeMillis() + 6_000
-        val submissionId = AuthorityWire.newSubmissionId() // [authority] one per send, kept through retries; stripped on a plain sidecar
         while (true) {
             val params = buildJsonObject {
                 put("session_id", rid); put("text", text); put("profile", profile); put("submission_id", submissionId)
@@ -829,6 +851,7 @@ class ChatSession(
     // ---- Stop ------------------------------------------------------------------------------------------------
 
     fun stop() {
+        dismissSuggestion()
         turnRevision++
         stopEpoch++
         parked = true
@@ -873,7 +896,11 @@ class ChatSession(
             return
         }
         if (e.type == "session.title") return
-        if (e.type == "session.replay.truncated" && e.sessionId == rid) { refreshTail(); return }
+        if (e.type == "session.replay.truncated" && e.sessionId == rid) {
+            dismissSuggestion()
+            refreshTail()
+            return
+        }
         SideTaskKind.ofEvent(e.type)?.let { sideTaskFinished(it, e); return } // /btw, /bg: by task id, beside the turn
         if (rid == null || e.sessionId != rid) return
         when (e.type) {
@@ -882,10 +909,18 @@ class ChatSession(
             "session.info" -> if (e.payload.bool("running") == true || busy || interrupted ||
                 e.payload["pending"] != null || e.payload["queue_held"] != null) turnRevision++
         }
+        if (e.type == "message.start") dismissSuggestion()
         if (conn.sessionAuthority && consumeQueueEvent(e)) return
+        if (e.type == "prompt.suggestion") {
+            suggestions.offer(e.payload)?.let { _state.value = _state.value.copy(suggestion = it) }
+            return
+        }
         if (busy && turnLive) armWatchdog()
         when (e.type) {
-            "message.start" -> onStart()
+            "message.start" -> {
+                if (!interrupted) suggestions.start(e.payload)
+                onStart()
+            }
             "message.delta" -> onDelta("text", e.payload.str("text") ?: "")
             "reasoning.delta" -> onDelta("reasoning", e.payload.str("text") ?: "")
             "reasoning.available" -> onReasoningAvailable(e.payload.str("text") ?: "")
@@ -896,10 +931,13 @@ class ChatSession(
             "tool.output_risk" -> onToolOutputRisk(e.payload)
             "plugin.card" -> onPluginCard(e.payload)
             "message.interim" -> onInterim(e.payload)
-            "message.complete" -> onComplete(e.payload)
+            "message.complete" -> {
+                onComplete(e.payload)
+                suggestions.complete(e.payload, messages)
+            }
             "session.info" -> onInfo(e.payload)
             "status.update" -> onStatus(e.payload)
-            "error" -> onError(e.payload)
+            "error" -> { dismissSuggestion(); onError(e.payload) }
             // Hydration failed and the gateway discarded this runtime: the next send resumes (03 §3.1.2, iOS).
             "session.resume_progress" -> if (e.payload.str("status") == "failed") runtimeId = null
         }
@@ -2060,12 +2098,12 @@ class ChatSession(
                     "queued", "started" -> if (id != null && serverAdmissions.none { it.id == id } && epoch == stopEpoch)
                         serverAdmissions = serverAdmissions + PendingAdmission(id, inputId = input, text = o.text, controls = listOf("steer"))
                     "terminal" -> refreshTail()
-                    else -> unconfirmedHandOver(o.text)
+                    else -> unconfirmedHandOver(o.text, input)
                 }
             } catch (e: RpcTransportException) {
                 // It may have reached the gateway: never sent twice, shown for the person to check.
                 queue.indexOfFirst { it === o }.takeIf { it >= 0 }?.let { queue.removeAt(it) }
-                unconfirmedHandOver(o.text)
+                unconfirmedHandOver(o.text, input)
                 advance = true
             } catch (e: Exception) {
                 refusedHandOver = o // a definite refusal (a full queue): it stays here and goes after the reply
@@ -2077,8 +2115,9 @@ class ChatSession(
         }
     }
 
-    private fun unconfirmedHandOver(text: String) {
-        setMessages(messages + ChatMessage("user-q-${System.currentTimeMillis()}", Role.USER, listOf(Part.Text(text, now())), now(), unconfirmed = true))
+    private fun unconfirmedHandOver(text: String, input: String) {
+        setMessages(messages + ChatMessage("user-q-$input", Role.USER, listOf(Part.Text(text, now())), now(), unconfirmed = true, submissionId = input))
+        saveCache()
         _state.value = _state.value.copy(notice = "Delivery unconfirmed. Check the chat before sending again.")
     }
 
