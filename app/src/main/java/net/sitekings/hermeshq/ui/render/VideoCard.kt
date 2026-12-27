@@ -132,6 +132,7 @@ private suspend fun probe(file: File): Pair<ImageBitmap?, Long?>? = withContext(
  * badge; plays in place with play/pause, scrubbing, mute and Expand to the full player; a file over 64 MB waits for a
  * tap, one over 512 MB is not fetched; the footer names the file with its type, length and size.
  */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
 fun VideoCard(a: MessageAttachment) {
     val media = LocalChatMedia.current ?: return

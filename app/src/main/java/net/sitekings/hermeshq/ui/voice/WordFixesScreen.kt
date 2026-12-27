@@ -75,7 +75,7 @@ object WordFixesCopy {
 @Composable
 fun WordFixesScreen(onBack: () -> Unit, onAdd: () -> Unit) {
     val context = LocalContext.current
-    remember { LiveWords.init(context) }
+    LiveWords.init(context)
     val fixes by WordFixes.all.collectAsState()
     var confirming by remember { mutableStateOf(false) }
     SettingsPage(WordFixesCopy.TITLE, onBack) {

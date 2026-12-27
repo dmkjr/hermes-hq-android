@@ -91,7 +91,7 @@ import net.sitekings.hermeshq.ui.kit.HQType
 @Composable
 fun FirstRunRoot(model: AppModel, prefillAddress: String?, notice: String?, form: @Composable (back: (() -> Unit)?) -> Unit) {
     val context = LocalContext.current
-    remember { FirstRun.init(context) }
+    FirstRun.init(context)
     val accounts by model.accounts.collectAsState()
     val entry = remember {
         FirstRun.entry(model.signInAddress.value, prefillAddress, notice, FirstRun.signedInBefore, accounts.size)

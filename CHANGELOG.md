@@ -8,6 +8,13 @@ version section, then run `tools/publish-update.sh`.
 
 ## [Unreleased]
 
+## [0.4.32] - 2026-12-27
+
+### Fixed
+
+- On Android 9, opening the Terminal with Require Unlock on no longer closes HQ. It asks for your fingerprint or face.
+- Star Map, Voice Diagnostics and the chat title menu update as soon as your bots, recording or connection change.
+
 ## [0.4.31] - 2026-12-27
 
 ### Added

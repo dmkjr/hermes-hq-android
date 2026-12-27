@@ -145,7 +145,7 @@ internal fun androidx.compose.foundation.lazy.LazyListScope.liveWordsItems(herme
     item { SectionHeader("Live Words") }
     item {
         val context = LocalContext.current
-        remember { LiveWords.init(context) }
+        LiveWords.init(context)
         val on by LiveWords.on.collectAsState()
         SwitchRow(LiveWordsCopy.TITLE, on, help = LiveWordsCopy.HINT) { LiveWords.setOn(it) }
     }
@@ -313,7 +313,9 @@ fun VoiceDiagnosticsScreen(connection: GatewayConnection?, profile: String, onBa
         onDispose { VoiceEvents.listener = null; take?.delete(); MemoPlayer.stop() }
     }
     LaunchedEffect(Unit) { while (true) { delay(1_000); tick++ } }
-    val busy = Talk.isLive() || MemoController.ui.value.gesture.phase != MemoPhase.IDLE || Dictation.ui.value.phase != Dictation.Phase.IDLE
+    val memo by MemoController.ui.collectAsState()
+    val dictation by Dictation.ui.collectAsState()
+    val busy = Talk.isLive() || memo.gesture.phase != MemoPhase.IDLE || dictation.phase != Dictation.Phase.IDLE
     val micAllowed = VoiceAudio.micAllowed(context)
     val route = VoiceAudio.outputRoute(context)
     val facts = remember(tick) { voiceFacts(micAllowed, if (android.media.audiofx.AcousticEchoCanceler.isAvailable()) "available" else "unavailable", VoiceAudio.inputName(context), TalkDockState.routeName(route.kind, route.name, "Phone")) }

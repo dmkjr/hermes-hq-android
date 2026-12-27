@@ -163,7 +163,11 @@ class DeviceLiveWords private constructor(private val onText: (LiveWordsText) ->
          * With [language] given and offered but not installed yet, its model's download is asked for too.
          */
         fun offered(context: Context, language: String? = null, done: (List<String>) -> Unit) {
-            if (Build.VERSION.SDK_INT < 33 || !available(context)) { done(emptyList()); return }
+            if (Build.VERSION.SDK_INT < 33 || !available(context)) done(emptyList()) else askSupport(context, language, done)
+        }
+
+        @androidx.annotation.RequiresApi(33)
+        private fun askSupport(context: Context, language: String?, done: (List<String>) -> Unit) {
             val main = Handler(Looper.getMainLooper())
             main.post {
                 val r = try { SpeechRecognizer.createOnDeviceSpeechRecognizer(context.applicationContext) } catch (e: Exception) { done(emptyList()); return@post }

@@ -43,8 +43,11 @@ object TerminalUnlock {
                 BiometricPrompt.Builder(context).setTitle(reason).apply {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                         setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL)
-                    } else {
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         @Suppress("DEPRECATION") setDeviceCredentialAllowed(true)
+                    } else {
+                        // Android 9's prompt has no screen lock fallback and needs a button of its own.
+                        setNegativeButton("Cancel", context.mainExecutor) { _, _ -> if (done.isActive) done.resume(Answer.REFUSED) }
                     }
                 }.build()
             } catch (e: Exception) {

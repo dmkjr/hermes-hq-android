@@ -37,6 +37,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -98,7 +99,8 @@ fun StarMapScreen(model: AppModel, onBack: () -> Unit) {
             }
         }
     }
-    val bots = model.roster.value.bots.filter { !it.meta.hidden }.let { b -> b.filter { it.isDefault } + b.filter { !it.isDefault } }
+    val roster by model.roster.collectAsState()
+    val bots = roster.bots.filter { !it.meta.hidden }.let { b -> b.filter { it.isDefault } + b.filter { !it.isDefault } }
     MorePage("Star Map", onBack, actions = {
         Box {
             GlassCircleButton(Icons.AutoMirrored.Filled.Sort, "Filter") { if (graph != null) menu = true }

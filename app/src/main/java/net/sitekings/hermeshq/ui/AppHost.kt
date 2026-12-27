@@ -93,7 +93,7 @@ private data class ChatRoute(val storedId: String, val profile: String, val titl
 @Composable
 fun AppHost(model: AppModel) {
     // [live words] The signed-in gateway's bot names are written as spelled when they're heard.
-    remember(model) { net.sitekings.hermeshq.voice.LiveWordsVocabulary.botNames = { model.roster.value.bots.map { it.name } } }
+    androidx.compose.runtime.SideEffect { net.sitekings.hermeshq.voice.LiveWordsVocabulary.botNames = { model.roster.value.bots.map { it.name } } }
     val phase by model.phase.collectAsState()
     when (val p = phase) {
         AppModel.Phase.Launching -> Box(Modifier.fillMaxSize(), Alignment.Center) { net.sitekings.hermeshq.ui.kit.ActivitySpinner() }
@@ -303,7 +303,7 @@ private fun SignedIn(model: AppModel) {
                 head = if (botChat) ({ HeadView(head, 28.dp, profile = top.profile, liveWork = state.busy && activityNotice == null) }) else null,
                 unread = net.sitekings.hermeshq.ui.chat.unreadElsewhere(model, top.storedId, top.profile),
                 onBack = { stack.removeAt(stack.lastIndex) },
-                titleMenu = { expanded, dismiss -> net.sitekings.hermeshq.ui.menus.ChatTitleMenu(expanded, dismiss, botName, sheets, chat, offline = model.connection?.link?.value != net.sitekings.hermeshq.net.GatewayConnection.Link.Ready) },
+                titleMenu = { expanded, dismiss -> net.sitekings.hermeshq.ui.menus.ChatTitleMenu(expanded, dismiss, botName, sheets, chat, offline = model.connection?.link?.collectAsState()?.value != net.sitekings.hermeshq.net.GatewayConnection.Link.Ready) },
                 more = {
                     ChatMoreMenu(
                         model, chat, ref, shownTitle, botChat = botChat,
